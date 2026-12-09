@@ -1382,6 +1382,14 @@ shortcut can be reassigned or disabled in Settings → Shortcuts.
 **New tab**, **Rename tab**, **Split pane right** and **Split pane down** have no default key:
 pick one in **Settings → Shortcuts**, and the command palette shows it beside the action.
 
+**Previous agent** and **Next agent** have no default key either. They step through the agents in
+the Agents list's order (working and waiting agents, and resting ones when their fold is open)
+across workspaces and PCs, and round at the ends; a folded or offline row is passed over. From a
+pane that is no agent (a shell) they go to the first or the last. With no Agents list shown
+(**Workspaces** alone, **Agents** list hidden in Settings, or the list folded) they follow pinned
+agents first and then herdr's order. While you keep stepping, a finished agent that turns idle
+keeps its place in the tour until you pick another row or change the list's sort, grouping or filter.
+
 **Settings → Shortcuts** changes each app binding or turns it off: press **Record** on a row,
 then the new chord (Escape cancels). A Mod+Shift chord is always safe for the terminal. Other
 chords are kept exactly as pressed, such as `⌘+PageUp` or `Ctrl+K`, and need Ctrl, Alt or (on a

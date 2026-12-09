@@ -68,7 +68,7 @@ import { serverIdOfPath, shellMode } from "./lib/shellMode.ts";
 import { usePairedNotices } from "./lib/usePairedNotices.ts";
 import { takeAuthTokenFromUrl } from "./lib/authLink.ts";
 import { rosterPanes } from "./lib/dagPane.ts";
-import { adjacentTabPane, adjacentWorkspacePane, numberedTabPane, drawnWorkspaceRows, sidebarWorkspaceSteps, type ViewedPane } from "./lib/adjacentTarget.ts";
+import { adjacentTabPane, adjacentWorkspacePane, agentStepOrder, drawnAgentList, numberedTabPane, drawnWorkspaceRows, sidebarWorkspaceSteps, stepAgent, syncAgentStep, type ViewedPane } from "./lib/adjacentTarget.ts";
 import { lastViewedPane, rememberViewedPane } from "./lib/lastViewedPane.ts";
 import { currentSidebarPins, movedSidebarPins, pinnedWorkspaceIds } from "./lib/sidebarPins.ts";
 import { sortWorkspacesByName } from "./lib/workspaceOrder.ts";
@@ -599,6 +599,11 @@ export function App() {
     if (picked) ask(machineId, shown);
     else window.requestAnimationFrame(() => ask(machineId, shown));
   };
+  // the PCs the sidebar shows (no hidden one), for Previous/Next agent with no Agents list drawn; set as they are read below
+  const shownMachinesRef = useRef(machines);
+  useEffect(() => {
+    syncAgentStep(selectedPaneId === null ? null : { machineId: selectedMachineId, paneId: selectedPaneId });
+  }, [selectedMachineId, selectedPaneId]);
   const actions = useMemo<AppActions>(
     () => ({
       selectPane,
@@ -637,6 +642,11 @@ export function App() {
         const viewed: ViewedPane = (scope, id) => lastViewedPane(scope, selectedMachineId, id);
         const next = adjacentWorkspacePane(roster, order, selectedPaneId, direction, viewed);
         if (next) selectPane(next);
+      },
+      selectAdjacentAgent: (direction) => {
+        const current = selectedPaneId === null ? null : { machineId: selectedMachineId, paneId: selectedPaneId };
+        const next = stepAgent(drawnAgentList(), () => agentStepOrder(shownMachinesRef.current, currentSidebarPins()), current, direction);
+        if (next) selectTarget(next.machineId, next.paneId);
       },
       setView,
       counted: appCounted((): AppCountingState => ({ actions, machineId: selectedMachineId, tabTarget: newTabTarget() !== null })),
@@ -789,6 +799,7 @@ export function App() {
 
   useMachineGone({ machines, pendingLink, pendingFile, pendingCreate, selectedMachineRef, linkSince, selectionSince, rosterSeq, setLinkLanded, setHeaderNote, selectTargetRef, rosterTick, linkTick });
   const sidebarMachines = useShownMachines({ machines, selectedMachineRef, selectTargetRef, picks, restored: !linkSelects(initialLink) });
+  shownMachinesRef.current = sidebarMachines;
   const singlePcLogoutWarning = sidebarMachines.length === 1 ? machineLogoutWarning(selectedMachine) : undefined;
   const pcSwitch = (name: string, className: string): ReactNode => <HeaderPcSwitch name={name} className={className} machines={sidebarMachines} listed={machines} selectedMachineId={selectedMachineId} logoutWarning={singlePcLogoutWarning} onPick={(machineId, paneId) => { if (paneId !== null) activateSlotOf({ machineId, paneId }); selectTarget(machineId, paneId); }} />;
   // a lost carrier is told beside the PC's own row; with no such row drawn (none read yet, hidden here,
