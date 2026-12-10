@@ -3,7 +3,7 @@
  * components/Composer.tsx (with SOURCE_LABEL), components/SideQuestions.tsx, components/ComposerModel.tsx, components/ComposerNotices.tsx,
  * components/VoiceInput.tsx, components/SecretInput.tsx, components/TerminalInput.tsx,
  * components/PendingMessages.tsx, lib/compose.ts, components/PromptCard.tsx, lib/promptAnswer.ts,
- * and ../../../shared/card-text.ts (CARD_TEXT, the card text the bridge writes itself).
+ * and ../../../packages/protocol/card-text.ts (CARD_TEXT, the card text the bridge writes itself).
  * Register and fixed terms follow ../i18n.zh.ts; a key another feature also uses goes there.
  */
 export const COMPOSER_ZH: Record<string, string> = {
@@ -46,6 +46,7 @@ export const COMPOSER_ZH: Record<string, string> = {
   "Keep allowing": "持续允许",
   "Custom answer": "自定义回答",
   "Send {answer}?": "发送 {answer}？",
+  "Confirm": "确认",
   "Sending your answer…": "正在发送你的回答…",
   "Message {agent}…": "给 {agent} 发消息…",
   "Sent as it was. Your changes made while it was sending stayed here and were not sent.": "已按原内容发送。发送期间所做的修改保留在此处，未被发送。",
@@ -65,6 +66,7 @@ export const COMPOSER_ZH: Record<string, string> = {
   "Close suggestions": "关闭建议",
   "Built in": "内置",
   "User": "用户",
+  "Project": "项目",
   "Uploading": "正在上传",
   "No room": "放不下",
   "Attached": "已附加",
@@ -134,7 +136,6 @@ export const COMPOSER_ZH: Record<string, string> = {
   "Transcription failed": "转录失败",
   "Use the suggestion": "使用建议",
   "Send “{reply}”": "发送“{reply}”",
-  "Terminal commands": "终端命令",
   "Skills and files": "技能和文件",
   "Plugins": "插件",
   "Your skills": "我的 Skill",

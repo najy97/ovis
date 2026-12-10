@@ -1,6 +1,6 @@
-import type { PaneInfo, SessionSnapshot, WorkspaceInfo } from "../../shared/protocol.ts";
-import type { Machine } from "../../shared/machines.ts";
-import { worktreeGroups } from "../../shared/worktree-groups.ts";
+import type { PaneInfo, SessionSnapshot, WorkspaceInfo } from "../../packages/protocol/protocol.ts";
+import type { Machine } from "../../packages/protocol/machines.ts";
+import { worktreeGroups } from "../../packages/protocol/worktree-groups.ts";
 import { agentRoster } from "./agentRoster.ts";
 import { rosterPanes } from "./dagPane.ts";
 import type { ViewedScope } from "./lastViewedPane.ts";

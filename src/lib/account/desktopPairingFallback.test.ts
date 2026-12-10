@@ -1,9 +1,10 @@
 import { expect, it, jest, spyOn } from "bun:test";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { act, createElement, useEffect } from "react";
-import { bounded } from "../../../server/relay/test-helpers.ts";
-import { generateKeyPair } from "../../../shared/relay-e2ee.ts";
-import { deriveServerId } from "../../../shared/relay-server-proof.ts";
+import { bounded } from "../../../apps/host/relay/test-helpers.ts";
+import { windowPcId } from "../../../packages/protocol/machines.ts";
+import { generateKeyPair } from "../../../packages/mux/relay-e2ee.ts";
+import { deriveServerId } from "../../../packages/crypto/relay-server-proof.ts";
 import { openPage } from "../page.fixture.ts";
 import { ACCOUNT_READ_WAIT_MS } from "../relay/pcHub.ts";
 import { accountOpenablePcs } from "../relay/pcPick.ts";
@@ -26,8 +27,13 @@ it.each([
     let refused = false, reads = 0;
     const read = Promise.withResolvers<void>(), stream = Promise.withResolvers<void>(), offered = Promise.withResolvers<void>();
     const heldDevices = Promise.withResolvers<[]>();
+    const verdict = Promise.withResolvers<void>(), refusalVisible = Promise.withResolvers<void>();
+    const holdOpen = result === "open" || result === "key refused";
+    let fallback = false, awaitRefusal = false;
+    // every render's answer while the account's try is pending: the refusal must not show for even one of them
+    const pendingRenders: boolean[] = [];
     const { deps } = await desktopSignedIn("pairing", "fresh", () => {
-      if (!refused) return [row];
+      if (!refused) return result === "open" ? [] : [row];
       if (refreshLabel !== undefined) {
         const label = refreshLabel;
         refreshLabel = undefined;
@@ -45,6 +51,9 @@ it.each([
         case "old new-PC window": return [{ ...row, new_until: new Date(Date.now() + 3_600_000).toISOString(), relay: "wss://fresh.example" }];
         case "before first heartbeat": return [{ ...row, last_seen_at: null, relay: "wss://fresh.example" }];
         case "not_trusted": return [{ ...row, public_key: null }];
+        case "open":
+        case "key refused":
+        case "timed-out read then refresh":
         default: return [{ ...row, relay: "wss://fresh.example" }];
       }
     });
@@ -64,6 +73,7 @@ it.each([
         const body = JSON.parse(String(init?.body));
         opens.push([body.refused_pairing, body.pc.relay]);
         offered.resolve();
+        if (holdOpen) await verdict.promise;
         return result === "open" || retries ? Response.json({ machine: { id: `account-${row.server_id}` } })
           : Response.json({ error: { code: "machine_unavailable", message: "second credential" } }, { status: 502 });
       }
@@ -71,10 +81,18 @@ it.each([
     }, { preconnect: globalThis.fetch.preconnect }));
     const page = openPage();
     let recheck = () => {};
-    function Probe({ refusal }: { refusal: boolean }) {
-      const machine = { ...saved, state: "connected" as const, ...(refusal ? { pairing_refused: true as const } : {}) };
-      const view = useDesktopKeyPcs(true, true, load, [machine]);
+    // `opened`: the window PC the account-key open made, as the server lists it (absent once that connection ends)
+    function Probe({ refusal, opened }: { refusal: boolean; opened?: "connecting" }) {
+      const machine = { ...saved, state: refusal ? "error" as const : "connected" as const, ...(refusal ? { pairing_refused: true as const } : {}) };
+      const openedRow = opened === undefined ? [] : [{ id: windowPcId(row.server_id), relay: saved.relay, state: opened }];
+      const view = useDesktopKeyPcs(true, true, load, [machine, ...openedRow]);
       recheck = () => view.recheck(row.server_id);
+      const replacing = view.fallbackFor(saved.id);
+      fallback = replacing;
+      if (refusal && holdOpen && !awaitRefusal && opened === undefined) pendingRenders.push(replacing);
+      useEffect(() => {
+        if (refusal && awaitRefusal && !replacing) refusalVisible.resolve();
+      }, [refusal, opened, replacing]);
       useEffect(() => {
         if (refresh !== undefined && view.pcs.some(pc => pc.name === refresh?.label)) refresh.displayed();
       }, [view.pcs]);
@@ -103,6 +121,24 @@ it.each([
       }
       const triesKey = result === "open" || result === "key refused" || result === "old new-PC window" || result === "before first heartbeat";
       if (triesKey) await bounded(offered.promise);
+      if (holdOpen) {
+        expect(fallback).toBe(true);
+        expect(pendingRenders.length).toBeGreaterThan(0);
+        expect(pendingRenders.every(Boolean)).toBe(true);
+        awaitRefusal = result === "key refused";
+        await act(async () => verdict.resolve());
+        if (result === "open") {
+          // the open answered before the server lists its window PC: still the account's try
+          expect(fallback).toBe(true);
+          await page.render(createElement(Probe, { refusal: true, opened: "connecting" }));
+          expect(fallback).toBe(true);
+          // that connection ends (the PC left the account): the saved pairing's refusal is what is true again
+          awaitRefusal = true;
+          await page.render(createElement(Probe, { refusal: true }));
+        }
+        await bounded(refusalVisible.promise);
+        expect(fallback).toBe(false);
+      }
       await act(async () => recheck());
       expect(reads).toBe(1);
       expect(opens).toEqual(triesKey ? [[saved.id, "wss://fresh.example"]] : []);
@@ -118,6 +154,7 @@ it.each([
     } finally {
       if (result === "timed-out read then refresh") jest.useRealTimers();
       heldDevices.resolve([]);
+      verdict.resolve();
       await page.close();
       fetched.mockRestore();
     }

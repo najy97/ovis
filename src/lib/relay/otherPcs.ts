@@ -11,7 +11,7 @@
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import type { HerdrIdentity, Machine, MachineEvent } from "../../../shared/machines.ts";
+import type { HerdrIdentity, Machine, MachineEvent } from "../../../packages/protocol/machines.ts";
 import { ACCOUNT_PCS_CHANGED_EVENT } from "../account/myPcs.ts";
 import type { PcOpenReason } from "./pcPick.ts";
 import { ACCOUNT_SESSION_EVENT } from "../account/store.ts";
@@ -79,6 +79,8 @@ export interface AccountOtherPc {
   readonly server_public_key: string;
   readonly open: boolean;
   readonly off: boolean;
+  /** The mailbox observation for this joined PC; null means it has not checked in. */
+  readonly lastSeenAt?: string | null;
   /** why it does not open by the account key (pcOpenability), on a row that does not */
   readonly reason?: PcOpenReason;
 }
@@ -115,7 +117,7 @@ export interface OtherPcsDeps {
    * the account's PCs with no pairing here, read again by `read` (signed out: none); `read` says whether its answer is
    * the one `rows` now holds (false: a newer read, or a sign-in change, overtook it and its answer was dropped)
    */
-  readonly account?: { rows(): readonly AccountOtherPc[]; pagePc?(): PcNameSources | null; read(): Promise<boolean> };
+  readonly account?: { rows(): readonly AccountOtherPc[]; pagePc?(): PcNameSources | null; discardEnded?(): boolean; read(): Promise<boolean> };
 }
 
 interface Connection {
@@ -209,6 +211,14 @@ export class OtherPcs {
     const account = this.deps.account;
     if (account === undefined) return Promise.resolve();
     const started = ++this.readsStarted;
+    if (account.discardEnded?.() === true) {
+      // Its links and trees leave together, even if the directory read below is held up by the ended sign-in.
+      const ended = new Set(this.accountShown.map((pc) => pc.server_id));
+      this.accountShown = [];
+      this.own = account.pagePc?.() ?? null;
+      this.setCandidates(this.candidates.filter((pc) => !ended.has(pc.server_id)));
+      for (const listener of this.listeners) listener();
+    }
     const show = (retry: boolean): void => {
       // a read that ends after the list was disposed opens nothing again
       if (this.disposed) return;
@@ -711,8 +721,11 @@ export function useAccountPcsSettled(pcs: OtherPcs | null): boolean {
   return useSyncExternalStore(pcs?.subscribe ?? noSubscription, pcs?.accountSettled ?? (() => false));
 }
 
+/** What a row's word reads of the check-in: none read, none yet, or one (its time changes no word: `off` carries lateness). */
+const checkInOf = (pc: AccountOtherPc): "unread" | "never" | "seen" => pc.lastSeenAt === undefined ? "unread" : pc.lastSeenAt === null ? "never" : "seen";
+
 function sameAccountPc(a: AccountOtherPc, b: AccountOtherPc): boolean {
-  return a.server_id === b.server_id && a.name === b.name && a.relay === b.relay && a.server_public_key === b.server_public_key && a.open === b.open && a.off === b.off && a.reason === b.reason;
+  return a.server_id === b.server_id && a.name === b.name && a.relay === b.relay && a.server_public_key === b.server_public_key && a.open === b.open && a.off === b.off && checkInOf(a) === checkInOf(b) && a.reason === b.reason;
 }
 
 function sameRow(a: Machine, b: Machine): boolean {
@@ -756,9 +769,6 @@ export function routedTransport(base: Transport, pcs: Pick<OtherPcs, "transportO
   };
   const socketTarget = (input: string): { transport: Transport; target: string } => {
     const url = new URL(input, "https://ovis.invalid");
-    // a socket that names its PC in the path (the agent browser's live view), as a request does
-    const byPath = routedPath(url.pathname + url.search);
-    if (byPath !== null) return { transport: pick(byPath.machineId), target: `${url.protocol}//${url.host}${byPath.path}` };
     const machineId = routedQuery(url);
     return machineId === null ? { transport: base, target: input } : { transport: pick(machineId), target: url.href };
   };

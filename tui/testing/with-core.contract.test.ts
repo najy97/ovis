@@ -413,7 +413,7 @@ describe("with-core cleanup with a CLI stand-in", () => {
         expect(holder.signalCode).toBeNull();
       } finally {
         clearTimeout(timer);
-        holder.stdin.end();
+        await holder.stdin.end();
         if (!holding && holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
         await holder.exited;
         reader.releaseLock();
@@ -466,7 +466,7 @@ describe("with-core --pty", () => {
   it("runs the command on a pseudo-terminal of the given size, and --dump prints the final cells", async () => {
     const run = helper(["--no-core", "--pty", "--size", "30x4", "--dump", "--", "sh", "-c", "test -t 0 && test -t 1 && stty size && printf hello"], noHc());
     expect(await run.exited).toBe(0);
-    // server/pty/host.ts may say first, on stdout, which PTY host it took; the dump is what ends stdout
+    // apps/host/pty/host.ts may say first, on stdout, which PTY host it took; the dump is what ends stdout
     expect(run.stdout().endsWith("\n4 30\nhello\n\n\n") || run.stdout() === "4 30\nhello\n\n\n").toBe(true);
     expect(leftovers(run)).toEqual(NOTHING_LEFT);
   }, TEST_MS);

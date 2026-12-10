@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- *   bun run scripts/generate-protocol-types.ts            # write shared/herdr-api.generated.ts
+ *   bun run scripts/generate-protocol-types.ts            # write packages/protocol/herdr-api.generated.ts
  *   bun run scripts/generate-protocol-types.ts --check     # fail if the committed output is stale
  *   bun run scripts/generate-protocol-types.ts --refresh   # re-read the schema from `herdr api schema --json`
  *                                                           (OVIS_HERDR_BIN picks the herdr binary)
@@ -20,12 +20,11 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { generateHarnessTypes, generateHcTypes } from "./hc-types.ts";
-import harnessSchema from "../shared/harness-contract.schema.json";
+import { generateHcTypes } from "./hc-types.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const SCHEMA_PATH = join(ROOT, "scripts", "herdr-schema.json");
-const OUTPUT_PATH = join(ROOT, "shared", "herdr-api.generated.ts");
+const OUTPUT_PATH = join(ROOT, "packages", "protocol", "herdr-api.generated.ts");
 const HC_SCHEMA_PATH = join(ROOT, "scripts", "hc-schema.json");
 const HC_OUTPUT_PATH = join(ROOT, "server", "herdr-core", "hc-api.generated.ts");
 
@@ -247,7 +246,6 @@ async function loadHcSchema(refresh: boolean): Promise<Json> {
 const args = process.argv.slice(2);
 const check = args.includes("--check");
 const targets = [
-  { output: join(ROOT, "shared/harness-contract.generated.ts"), schema: join(ROOT, "shared/harness-contract.schema.json"), text: generateHarnessTypes(harnessSchema) },
   { output: OUTPUT_PATH, schema: SCHEMA_PATH, text: generate(await loadSchema(args.includes("--refresh"))) },
   { output: HC_OUTPUT_PATH, schema: HC_SCHEMA_PATH, text: generateHcTypes(await loadHcSchema(args.includes("--refresh-hc"))) },
 ];

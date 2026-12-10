@@ -3,7 +3,7 @@
  * components/Composer.tsx (with SOURCE_LABEL), components/SideQuestions.tsx, components/ComposerModel.tsx, components/ComposerNotices.tsx,
  * components/VoiceInput.tsx, components/SecretInput.tsx, components/TerminalInput.tsx,
  * components/PendingMessages.tsx, lib/compose.ts, components/PromptCard.tsx, lib/promptAnswer.ts,
- * and ../../../shared/card-text.ts (CARD_TEXT, the card text the bridge writes itself).
+ * and ../../../packages/protocol/card-text.ts (CARD_TEXT, the card text the bridge writes itself).
  * Register and fixed terms follow ../i18n.ja.ts; a key another feature also uses goes there.
  */
 export const COMPOSER_JA: Record<string, string> = {
@@ -46,6 +46,7 @@ export const COMPOSER_JA: Record<string, string> = {
   "Keep allowing": "今後も許可",
   "Custom answer": "カスタム回答",
   "Send {answer}?": "{answer} を送信しますか?",
+  "Confirm": "確認",
   "Sending your answer…": "回答を送信中…",
   "Message {agent}…": "{agent} へのメッセージ…",
   "Sent as it was. Your changes made while it was sending stayed here and were not sent.": "元の内容で送信しました。送信中に加えた変更はここに残っており、送信されていません。",
@@ -65,6 +66,7 @@ export const COMPOSER_JA: Record<string, string> = {
   "Close suggestions": "候補を閉じる",
   "Built in": "組み込み",
   "User": "ユーザー",
+  "Project": "プロジェクト",
   "Uploading": "アップロード中",
   "No room": "入りきりません",
   "Attached": "添付済み",
@@ -134,7 +136,6 @@ export const COMPOSER_JA: Record<string, string> = {
   "Transcription failed": "文字起こしに失敗しました",
   "Use the suggestion": "提案を使う",
   "Send “{reply}”": "「{reply}」を送信",
-  "Terminal commands": "ターミナルコマンド",
   "Skills and files": "スキルとファイル",
   "Plugins": "プラグイン",
   "Your skills": "自分のスキル",

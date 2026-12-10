@@ -6,8 +6,8 @@ import panes from "../site/demo/fixtures/panes.json";
 import { appContext } from "./app-context.ts";
 import { withDemoBrowser } from "./demo-browser.ts";
 import { contextMenuKey } from "./context-menu-key.ts";
-import type { Machine } from "../shared/machines.ts";
-import type { AgentStatus, ConversationResponse, ConversationTurn, ServerMessage } from "../shared/protocol.ts";
+import type { Machine } from "../packages/protocol/machines.ts";
+import type { AgentStatus, ConversationResponse, ConversationTurn, ServerMessage } from "../packages/protocol/protocol.ts";
 import { openLens } from "./header-lens.ts";
 
 declare global {
@@ -192,7 +192,7 @@ function installSidebarFixture(): void {
         set: (handler: EventSource["onmessage"]) => { receive = handler; },
       });
     }
-    close(): void { sources.delete(this); super.close(); }
+    override close(): void { sources.delete(this); super.close(); }
   };
   const publish = async (): Promise<void> => {
     sessionStorage.setItem(key, JSON.stringify(state));

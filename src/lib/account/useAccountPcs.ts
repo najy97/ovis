@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 
-import type { Machine } from "../../../shared/machines.ts";
+import type { Machine } from "../../../packages/protocol/machines.ts";
 import { apiFetch } from "../api-request-id.ts";
 import { pcAccountStatus } from "./join.ts";
 import { accountNow, AccountService, SignedOutError } from "./service.ts";
@@ -206,12 +206,13 @@ function clearDeferredTimer(round: Round): void {
 /** an Add under way: `waiting` once that PC took the request and waits for a member's approval on another device */
 export type Pairing = { server_id: string; waiting: boolean; abort: AbortController };
 
+/** A PC's answer and when it arrived (Date.now()): each answer, the same word as before or not, has its own time. */
+export interface AccountPcAnswer { readonly state: AccountPcState; readonly at: number }
+
 /** The account's other PCs as the sidebar uses them: which would pair, and Add, which pairs one once a member approves it. */
 export interface AccountPcs {
   /** the account's PCs but this one; null until read, when not signed in, or when this PC will not check them */
   pcs: readonly AccountPcRow[] | null;
-  /** the PC of this app's roster an account PC already is */
-  added(serverId: string): Machine | undefined;
   /** what the PC answered when asked whether it would pair; undefined while it is asked */
   stateOf(serverId: string): AccountPcState | undefined;
   pairing: Pairing | null;
@@ -229,19 +230,20 @@ function failureWords(error: unknown, t: ReturnType<typeof useT>): string {
     case "account_pc_declined": case "account_pc_unanswered": return t("Not approved");
     case "account_pc_outdated": return t("Update Ovis on that PC");
     case "account_pc_offline": return t("Can't reach the PC");
+    case null:
     default: return t("That PC could not be added. Try again.");
   }
 }
 
 /**
- * `enabled` gates the directory read. With `canCheck`, each eligible PC not in this app yet is asked whether it would pair, so a
+ * `enabled` gates the directory read. With `canCheck`, each eligible peer is asked whether it would pair, so a
  * PC slow to answer (offline) holds no other row on Checking…. Add has this PC's server pair with it through the relay
  * once a member of the account approves it on another device (docs/account.md, "Adding a PC of your account"), then
  * hands the new PC to `onAdded`. With `expect`, only that account's PCs are kept, and a press asks nothing once this page
  * is signed in to another account or none. Reading the directory doesn't need this PC's relay; losing permission to
  * check ends a pairing under way without losing the directory.
  */
-export function useAccountPcs({ machines, source, enabled = true, canCheck = enabled, expect, refresh = 0, onAdded }: { machines: readonly Machine[]; source?: AccountPcsSource; enabled?: boolean; canCheck?: boolean; expect?: string; /** bumped to read the list again (a window that came back), with a pairing under way kept */ refresh?: number; onAdded: (machine: Machine) => void }): AccountPcs & { directory: readonly ListedAccountPc[] } {
+export function useAccountPcs({ machines, source, enabled = true, canCheck = enabled, expect, refresh = 0, onAdded }: { machines: readonly Machine[]; source?: AccountPcsSource; enabled?: boolean; canCheck?: boolean; expect?: string; /** bumped to read the list again (a window that came back), with a pairing under way kept */ refresh?: number; onAdded: (machine: Machine) => void }): AccountPcs & { directory: readonly ListedAccountPc[]; answerOf(serverId: string): AccountPcAnswer | undefined } {
   const t = useT();
   const account = useRef<AccountPcsSource | null>(null);
   account.current ??= source ?? signedInAccount();
@@ -253,13 +255,12 @@ export function useAccountPcs({ machines, source, enabled = true, canCheck = ena
     window.addEventListener(ACCOUNT_PCS_CHANGED_EVENT, changed);
     return () => { window.removeEventListener(ACCOUNT_PCS_CHANGED_EVENT, changed); };
   }, []);
-  const [states, setStates] = useState<ReadonlyMap<string, AccountPcState>>(new Map());
+  const [states, setStates] = useState<ReadonlyMap<string, AccountPcAnswer>>(new Map());
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [failure, setFailure] = useState<AccountPcFailure | null>(null);
   const own = machines.find((machine) => machine.kind === "local")?.server_id;
   const ownRef = useRef(own);
   ownRef.current = own;
-  const added = (serverId: string): Machine | undefined => machines.find((machine) => machine.kind !== "local" && (machine.relay?.server_id ?? machine.server_id) === serverId);
   const listed = useRef<Round>(emptyRound());
   // closing the list cancels a comparison under way: that PC's server ends it, and nothing is kept
   const running = useRef<AbortController | null>(null);
@@ -350,7 +351,7 @@ export function useAccountPcs({ machines, source, enabled = true, canCheck = ena
         round.failed.delete(update.server_id);
         round.retryAfter.delete(update.server_id);
       }
-      setStates((current) => current.get(update.server_id) === update.state ? current : new Map(current).set(update.server_id, update.state));
+      setStates((current) => new Map(current).set(update.server_id, { state: update.state, at: update.at }));
     };
     const onWindow = (event: Event): void => applyShared((event as CustomEvent<unknown>).detail);
     window.addEventListener(ACCOUNT_PC_STATE_EVENT, onWindow);
@@ -502,7 +503,7 @@ export function useAccountPcs({ machines, source, enabled = true, canCheck = ena
           round.failed.delete(pc.server_id);
           round.retryAfter.delete(pc.server_id);
         }
-        setStates((current) => new Map(current).set(checked.server_id, checked.state));
+        setStates((current) => new Map(current).set(checked.server_id, { state: checked.state, at }));
         if (round.scope !== null) publishSharedState({ scope: round.scope, server_id: checked.server_id, server_public_key: pc.server_public_key, relay: pc.relay, state: checked.state, startedAt, at });
       }, (error: unknown) => {
         // a newer ask of this PC (a later look) has the say: an older one failing changes nothing
@@ -532,7 +533,7 @@ export function useAccountPcs({ machines, source, enabled = true, canCheck = ena
         round.failed.delete(pc.server_id);
         round.failed.add(pc.server_id);
         round.retryAfter.set(pc.server_id, at + ACCOUNT_PC_RETRY_GAP_MS);
-        setStates((current) => new Map(current).set(pc.server_id, "unreachable"));
+        setStates((current) => new Map(current).set(pc.server_id, { state: "unreachable", at }));
         if (round.scope !== null) publishSharedState({ scope: round.scope, server_id: pc.server_id, server_public_key: pc.server_public_key, relay: pc.relay, state: "unreachable", startedAt, at });
       }).finally(() => {
         round.running -= 1;
@@ -548,9 +549,9 @@ export function useAccountPcs({ machines, source, enabled = true, canCheck = ena
   useEffect(() => {
     if (!canCheck || pcs === null) return;
     const round = listed.current;
-    // A signed PC still finishing its first Add cannot pair yet, even if its relay is reachable.
-    for (const pc of pcs) if (round.targets.get(pc.server_id)?.tuple === targetTuple(pc) && added(pc.server_id) === undefined && !round.asked.has(pc.server_id)) check(pc, round);
-  }, [canCheck, pcs, machines, deferredTick]);
+    // Presence is checked even for a PC already registered here. Only the Add action depends on the roster.
+    for (const pc of pcs) if (round.targets.get(pc.server_id)?.tuple === targetTuple(pc) && !round.asked.has(pc.server_id)) check(pc, round);
+  }, [canCheck, pcs, deferredTick]);
   useEffect(() => () => { clearDeferredTimer(listed.current); listed.current = emptyRound(); }, []);
   useEffect(() => () => running.current?.abort(), []);
   /** this page is still signed in to the account the list was read for */
@@ -627,7 +628,7 @@ export function useAccountPcs({ machines, source, enabled = true, canCheck = ena
           startedRound.failed.delete(pc.server_id);
           startedRound.failed.add(pc.server_id);
           startedRound.retryAfter.set(pc.server_id, now + ACCOUNT_PC_RETRY_GAP_MS);
-          setStates((current) => new Map(current).set(pc.server_id, "outdated"));
+          setStates((current) => new Map(current).set(pc.server_id, { state: "outdated", at: now }));
         }
       }
       // the page's sign-in went (or is another account's) on the way: the row asks to sign in again, and is tried once it is
@@ -635,7 +636,8 @@ export function useAccountPcs({ machines, source, enabled = true, canCheck = ena
       setFailure({ server_id: pc.server_id, message: failureWords(error, t), ...(error instanceof ApiError && error.code !== null ? { code: error.code } : {}) });
     }
   };
-  return { directory: read?.pcs ?? [], pcs, added, stateOf: (serverId) => canCheck ? states.get(serverId) : undefined, pairing, failure, add };
+  const answerOf = (serverId: string) => canCheck ? states.get(serverId) : undefined;
+  return { directory: read?.pcs ?? [], pcs, stateOf: (serverId) => answerOf(serverId)?.state, answerOf, pairing, failure, add };
 }
 
 /** The page's one account-PC read. No PC is asked until this page is signed in and its own relay belongs to that account. */

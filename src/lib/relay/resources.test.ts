@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { bounded, deferred } from "../../../server/relay/test-helpers.ts";
-import { isRelayResourceTarget, relayResourcePath, relayResourceTarget } from "../../../shared/relay-mux.ts";
+import { bounded, deferred } from "../../../apps/host/relay/test-helpers.ts";
+import { isRelayResourceTarget, relayResourcePath, relayResourceTarget } from "../../../packages/mux/relay-mux.ts";
 import { fileUrl, projectFaviconUrl } from "../api.ts";
 import { toolGalleryImage, userMessageImages } from "../chatImages.ts";
 import { readerHref } from "../fileReader.ts";
@@ -31,9 +31,8 @@ describe("resource builders round trip through the per-PC scope", () => {
     expect(relayResourceTarget(scope, relayResourcePath(id, query))).toBe(query);
   });
 
-  it("carries a download a PC's own browser kept, here or another PC's, and nothing else of that browser", () => {
-    for (const path of ["/api/browser/results/G1-a_b", "/api/machines/p620/browser/results/G1"]) expect(relayResourcePath(id, path)).toBe(`${scope}~${path}`);
-    for (const path of ["/api/browser/results", "/api/browser/results/../tabs", "/api/browser/tabs", "/api/browser/results/a%2Fb"]) expect(isRelayResourceTarget(path)).toBe(false);
+  it("carries nothing of the built-in browser it no longer has, here or on another PC", () => {
+    for (const path of ["/api/browser/results/G1-a_b", "/api/machines/p620/browser/results/G1", "/api/browser/results", "/api/browser/tabs"]) expect(isRelayResourceTarget(path)).toBe(false);
   });
 
   it("refuses mutations and encoded route or scope tricks without normalizing them", () => {

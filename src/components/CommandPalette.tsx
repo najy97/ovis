@@ -1,6 +1,6 @@
 import { machineOnline } from "../lib/relay/pcSession.ts";
 import { tally } from "../lib/usageCounters.ts";
-import type { TelemetryAction } from "../../shared/telemetry.ts";
+import type { TelemetryAction } from "../../packages/protocol/telemetry.ts";
 import { moveDestinations } from "../lib/layoutTargets.ts";
 import { useAppLayout, MachineContext, useMachineApi, useMachineId } from "../lib/machineContext.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
@@ -8,8 +8,8 @@ import { ArrowDownAZ, Bell, Columns2, CornerLeftUp, Folder, FolderInput, FolderO
 
 import "./CommandPalette.css";
 
-import type { DirectoryListing, HerdrPane, PluginActions, SessionSnapshot, TabInfo } from "../../shared/protocol.ts";
-import type { Machine } from "../../shared/machines.ts";
+import type { DirectoryListing, HerdrPane, PluginActions, SessionSnapshot, TabInfo } from "../../packages/protocol/protocol.ts";
+import type { Machine } from "../../packages/protocol/machines.ts";
 import { ApiError } from "../lib/api.ts";
 import { knownStatus, STATUS_WORD } from "../lib/status.ts";
 import { useSidebarActivity } from "../lib/sidebarActivity.tsx";
@@ -60,8 +60,6 @@ interface CommandPaletteProps {
   actions: AppActions;
   /** this device may only watch: the PCs refuse it their checkouts, so no branch is read (#2250) */
   watching?: boolean;
-  /** this PC runs herdr-core, so Settings → Agent calls is listed (SettingsDialog useSettingsPages) */
-  agentCalls?: boolean;
 }
 
 interface PaletteAction {
@@ -169,14 +167,14 @@ export function paletteUse(id: string): TelemetryAction | undefined {
   return PALETTE_ACTIONS[id];
 }
 
-export function CommandPalette({ open, initialQuery = "", onClose, machines, onSelect, snapshot, online, selectedPaneId, view, actions, watching = false, agentCalls = false }: CommandPaletteProps) {
+export function CommandPalette({ open, initialQuery = "", onClose, machines, onSelect, snapshot, online, selectedPaneId, view, actions, watching = false }: CommandPaletteProps) {
   const t = useT();
   const { settings } = useSettings();
   const firstLines = useSyncExternalStore(subscribeTabLabels, shownTabLabels, shownTabLabels);
   const machineId = useMachineId();
   const api = useMachineApi();
   const touch = useMediaQuery("(pointer: coarse)");
-  const settingsPages = useSettingsPages(agentCalls && machineId === "local");
+  const settingsPages = useSettingsPages();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PaletteStatusFilter>("all");
   const [selection, setSelection] = useState<PaletteSelection>(NO_SELECTION);

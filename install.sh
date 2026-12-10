@@ -25,13 +25,13 @@
 # the release's Rust PTY host beside it.
 # 3. When Tailscale runs on this PC, serves the app to your tailnet (`tailscale serve`, on the first
 #    free HTTPS port, or only the one OVIS_TAILSCALE_HTTPS_PORT names) and prints the address
-#    a phone opens as a QR code (scripts/plugin.ts phone).
+#    a phone opens as a QR code (apps/cli/plugin.ts phone).
 # 4. On a first install, mentions a GitHub star once. When the gh CLI is signed in and has not
 #    starred the repository, it asks at the terminal, for 20 seconds, and stars only on "y"; it
 #    never stars by itself.
 #
 # It also puts an `ovis` command into ~/.local/bin, which runs the installed Ovis's own command line
-# (scripts/plugin.ts): `ovis login` (also `ovis add`) adds this PC to your Ovis account from its terminal,
+# (apps/cli/plugin.ts): `ovis login` (also `ovis add`) adds this PC to your Ovis account from its terminal,
 # `ovis pair` shows a pairing code, `ovis status` says whether the app runs, `ovis --help` lists the rest. To end the install with `ovis add`:
 #
 #   curl -fsSL https://ovis.sh/install.sh | sh -s -- --add
@@ -41,16 +41,6 @@
 # non-zero when the PC was not added:
 #
 #   curl -fsSL https://ovis.sh/install.sh | sh -s -- --add --account <id>
-#
-# Or, with an invite line you already have (one line, ovis-join:1:…; the Ovis apps no longer make invites), the PC
-# joins the account with no sign-in here: the installer ends with `ovis join`, which takes the line in its environment,
-# never on a command line. The line is a key, so give it in a file (--join-file <path>) or in OVIS_JOIN: `--join <line>`
-# works too, but shows in the process list to every user of this PC while the install runs. `ovis join` asks at a
-# terminal whether the invite's account is
-# yours; --account <id> answers that where nobody can type (without it there, nothing is installed), and the installer
-# then exits non-zero unless the PC joined:
-#
-#   curl -fsSL https://ovis.sh/install.sh | sh -s -- --join-file ./ovis-invite.txt --account <id>
 #
 # On a PC with herdr-core (hc, the core the Herdr app runs on) and no herdr, steps 1 and 2 are instead:
 # the compiled server alone (from source: Bun, and Ovis in its own checkout, ~/.local/share/ovis/app),
@@ -66,7 +56,6 @@
 #   OVIS_TAILSCALE_HTTPS_PORT=<port>   serve the app on that HTTPS port only, keeping 443 free
 #   OVIS_ADD=1   the same as --add, for where the installer's arguments cannot be given
 #   OVIS_ADD_ACCOUNT=<id>   the same as --account <id>
-#   OVIS_JOIN=<line>   the same as --join <line>, kept out of the process list; the installer removes it from what it starts
 #   OVIS_NO_SERVICE=1   the same as --no-service: where herdr is not running, start it once and set up no service or
 #     lingering, so it starts again only when you open it
 set -eu
@@ -86,19 +75,14 @@ HERDR_SERVICE="ovis-herdr"
 HERDR_UNIT_DESCRIPTION="herdr for Ovis: herdr's server, headless, which starts Ovis"
 # the Mac app's (app/mac/Sources/OvisMac/Run.swift, Ovis.agentLabel): one LaunchAgent, whichever of the two set it up
 HERDR_AGENT_LABEL="sh.ovis.herdr-server"
-# the first release whose `ovis add` takes --account (scripts/plugin-link.ts): an older one would not check the account
+# the first release whose `ovis add` takes --account (apps/cli/plugin-link.ts): an older one would not check the account
 ACCOUNT_SINCE="0.5.10"
-# the first release with `ovis join` (scripts/plugin-join.ts), and the shape of the line it takes
-# (shared/pc-invite.ts: JOIN_LINE_PREFIX, then base64url, JOIN_LINE_MAX_CHARS in all)
-JOIN_SINCE="0.5.10"
-JOIN_PREFIX="ovis-join:1:"
-JOIN_MAX=1024
 # the Node a signature check fetches where it has neither openssl 3 nor node (pick_checker); official digests from
 # nodejs.org/dist/v22.23.2/SHASUMS256.txt
 NODE_VERSION="v22.23.2"
 # the second line of the `ovis` launcher this installer writes: a file of that name without it is not ours
 LAUNCHER_MARK="# ovis launcher, written by install.sh"
-USAGE="usage: curl -fsSL https://ovis.sh/install.sh | sh -s -- [--add | --join-file <path>] [--account <id>] [--no-service] [--help]"
+USAGE="usage: curl -fsSL https://ovis.sh/install.sh | sh -s -- [--add] [--account <id>] [--no-service] [--help]"
 OVIS_HOME="$HOME/.local/share/ovis"
 # The public half of the key every release's ovis-server.json is signed with: scripts/server-manifest.ts
 # RELEASE_PUBLIC_KEY, which the release jobs check against too. Nothing else can stand in for it.
@@ -262,10 +246,11 @@ open_app() {
 }
 
 # JavaScript, with no single quote in it, since the launcher keeps it in one. It finds what
-# scripts/plugin.ts finds, the same way:
+# apps/cli/plugin.ts finds, the same way:
 # - the settings: the shell's own, then the plugin's `env` and `.env` files (KEY=value lines, read and
-#   never run; `.env` wins, and a file wins over the shell), each with its names from before the rename
-#   (readEnvFile, mergeEnvLayers). The files are in HERDR_PLUGIN_CONFIG_DIR, else the folder herdr
+#   never run; `.env` wins, and a file wins over the shell), and the state dir under its name from before
+#   the rename where the new one is set nowhere (apps/host/platform/legacy-env.ts: the plugin's first start renames it).
+#   The files are in HERDR_PLUGIN_CONFIG_DIR, else the folder herdr
 #   names for the plugin, else ~/.config/ovis;
 # - the release: updates/<the first 16 of sha256("<checkout>:<port>")>/current.json and no other
 #   folder, taken only while it names the checkout's commit and a release-* folder of its own
@@ -297,7 +282,7 @@ release_js() {
       return null;
     };
     let config = process.env.HERDR_PLUGIN_CONFIG_DIR ?? asked() ?? own(join(homedir(), ".config"));
-    // the new id has no settings yet: scripts/plugin.ts copies the old id there and reads them
+    // the new id has no settings yet: apps/cli/plugin.ts copies the old id there and reads them
     if (basename(config) === IDS[0] && !holds(config)) config = join(dirname(config), IDS[1]);
     const read = (file) => {
       const vars = {};
@@ -310,16 +295,9 @@ release_js() {
       }
       return vars;
     };
-    const env = {};
-    for (const layer of [process.env, ...FILES.map((name) => join(config, name)).filter((file) => existsSync(file)).map(read)]) {
-      const named = { ...layer };
-      for (const [name, value] of Object.entries(layer)) {
-        if (!name.startsWith("HERDR_WEB_") || value === undefined) continue;
-        const next = name === "HERDR_WEB_UI_REF" ? "OVIS_REF" : "OVIS_" + name.slice("HERDR_WEB_".length);
-        if (named[next] === undefined) named[next] = value;
-      }
-      Object.assign(env, named);
-    }
+    const env = Object.assign({}, process.env, ...FILES.map((name) => join(config, name)).filter((file) => existsSync(file)).map(read));
+    // an install the plugin has not started since the rename keeps the old name (apps/host/platform/legacy-env.ts); the new one wins
+    env.OVIS_STATE_DIR = env.OVIS_STATE_DIR ?? env.HERDR_WEB_STATE_DIR;
     const isDir = (path) => { try { return statSync(path).isDirectory(); } catch { return false; } };
     const same = (left, right) => { try { return readFileSync(left).equals(readFileSync(right)); } catch { return false; } };
     const COPIES = ["devices.json", "preferences.json", "muted-panes.json", "preferences-id.json", "state-merge.json", "state-merge-devices-incomplete.json"];
@@ -365,7 +343,7 @@ EOF
 launcher_text() {
   printf '%s\n' '#!/bin/sh' "$LAUNCHER_MARK"
   cat <<'EOF'
-# Runs the installed Ovis's command line (scripts/plugin.ts): ovis add, ovis pair, ovis status.
+# Runs the installed Ovis's command line (apps/cli/plugin.ts): ovis add, ovis pair, ovis status.
 set -eu
 # the settings and state dirs a herdr-core service gives Ovis, unless already set; the old names' dirs where only they exist
   set_core_dirs() {
@@ -443,12 +421,6 @@ case "${1:-}" in
   tui)
     if ! grep -qs '"tui"' "$code/scripts/plugin.ts"; then
       echo "ovis: this Ovis is from before ovis tui. Update it in Settings → Updates, then run this again" >&2
-      exit 1
-    fi
-    ;;
-  join)
-    if [ ! -f "$code/scripts/plugin-join.ts" ]; then
-      echo "ovis: this Ovis is from before ovis join. Update it in Settings → Updates, then run this again" >&2
       exit 1
     fi
     ;;
@@ -559,7 +531,7 @@ find_add_name() {
 # typed during the minutes of its sign-in would approve the first device that asks: nothing this
 # installer discards before the add starts covers those. The reader that takes a line only when it
 # was typed under the request shown, and approves only with that request's own digits, is `answerOf`
-# (scripts/plugin-link.ts), a name only releases with that reader have.
+# (apps/cli/plugin-link.ts), a name only releases with that reader have.
 add_reads_answers() {
   [ "${binary:-0}" != 1 ] || return 0
   grep -qs 'export function answerOf' "${code:-$root}/scripts/plugin-link.ts"
@@ -576,7 +548,7 @@ add_command() {
 
 # Whether the add step that would run checks the account --account names: one from before it would not check it, so
 # it is not started for --account. From source that is the release that runs, as add_reads_answers reads it: the
-# checkout's script hands the add on to it (scripts/plugin.ts, linkCommand), and Settings → Updates may have made it
+# checkout's script hands the add on to it (apps/cli/plugin.ts, linkCommand), and Settings → Updates may have made it
 # newer, or the checkout newer than it.
 add_takes_account() {
   if [ "${binary:-0}" = 1 ]; then
@@ -664,7 +636,7 @@ add_pc() {
   (exec 3<>/dev/tty) 2>/dev/null || return 0
   in_foreground || return 0
   trap ':' INT
-  # what is typed from here on is the add step's own to tell from an answer (scripts/plugin-link.ts)
+  # what is typed from here on is the add step's own to tell from an answer (apps/cli/plugin-link.ts)
   if ! discard_typed; then
     trap - INT
     return 0
@@ -679,104 +651,6 @@ add_pc() {
     bun "$add_code/scripts/plugin.ts" "$add_name" </dev/tty || add_result=failed
   fi
   trap - INT
-}
-
-# Whether the release that runs has `ovis join`: from source, as add_takes_account reads it, since the checkout's script
-# hands a command on to the release that runs. $join_code: the script that runs it, the checkout's where that has it.
-join_takes() {
-  if [ "${binary:-0}" = 1 ]; then
-    at_least "$JOIN_SINCE" "$version"
-  else
-    join_code=$root
-    [ -f "$root/scripts/plugin-join.ts" ] || join_code=${code:-$root}
-    [ -f "${code:-$root}/scripts/plugin-join.ts" ]
-  fi
-}
-
-# Whether a person can answer `ovis join`'s question here: a terminal that shows the installer's words and can be read
-# from, in its foreground (a background job that read it would be stopped), and no install run for someone else
-# (OVIS_NO_OPEN, which the app's SSH installer sets).
-join_answerable() {
-  [ "$terminal" = 1 ] && [ -z "${OVIS_NO_OPEN:-${HERDR_WEB_NO_OPEN:-}}" ] || return 1
-  (exec 3<>/dev/tty) 2>/dev/null || return 1
-  in_foreground
-}
-
-# `ovis join` as a person runs it again: from the file the invite came in, never with the line itself.
-join_command() {
-  printf '%s join --invite-file ' "$(ovis_command)"
-  if [ "${join_given:-}" = file ]; then quoted "$join_path"; else printf '%s' '<a file holding the invite>'; fi
-  [ -z "${account:-}" ] || printf ' --account %s' "$(quoted "$account")"
-}
-
-# The join, once Ovis runs (an invite's line: --join-file, OVIS_JOIN or --join): `ovis join` lists this PC in the invite's
-# account on its own key's proof, with no sign-in here. The line goes to it in its environment (OVIS_INVITE), never on a
-# command line, and to nothing else. Whoever handed the invite over chose the account, so it is confirmed here first:
-# with --account (OVIS_ADD_ACCOUNT), and nothing is read, as a script or an agent runs it; or at a terminal, where `ovis
-# join` asks for yes, once what was typed before is discarded, as for the add. Where nobody can answer, main refused the
-# join before the install; unconfirmed is left for a terminal whose typing cannot be discarded. $join_result: none (no invite), old (a
-# release without it), waits (Ovis does not run), unconfirmed (nobody can confirm the account), or the exit code of
-# `ovis join` (scripts/plugin-join.ts, JOIN_EXIT).
-join_pc() {
-  join_result=none
-  [ -n "${join_given:-}" ] || return 0
-  if ! join_takes; then
-    join_result=old
-    return 0
-  fi
-  if ! { if [ "${binary:-0}" = 1 ]; then ovis_cli status; else bun "$root/scripts/plugin.ts" status; fi; } </dev/null 2>/dev/null | grep -q '^running'; then
-    join_result=waits
-    return 0
-  fi
-  join_input=/dev/null
-  set -- join
-  if [ -n "${account:-}" ]; then
-    set -- join --account "$account"
-  else
-    join_result=unconfirmed
-    join_answerable || return 0
-    trap ':' INT
-    if ! discard_typed; then
-      trap - INT
-      return 0
-    fi
-    join_input=/dev/tty
-  fi
-  echo
-  token_line
-  token_said=1
-  join_result=0
-  # Ctrl-C ends the join, not the install
-  trap ':' INT
-  if [ "${binary:-0}" = 1 ]; then
-    OVIS_INVITE=$join_line "$OVIS_HOME/bin/ovis-server" plugin "$@" <"$join_input" || join_result=$?
-  else
-    OVIS_INVITE=$join_line bun "$join_code/scripts/plugin.ts" "$@" <"$join_input" || join_result=$?
-  fi
-  trap - INT
-}
-
-# What became of the join, in one line ($join_result): what `ovis join` said is above it.
-join_lines() {
-  case "${join_result:-none}" in
-    none) ;;
-    old) say "this Ovis release has no ovis join (it came in $JOIN_SINCE), so this PC did not join your Ovis account. Update Ovis in Settings → Updates, then run on this PC: $(join_command)" ;;
-    waits) say "the app is not running, so this PC did not join your Ovis account. Once it runs, run on this PC: $(join_command)" ;;
-    unconfirmed) say "nobody here can confirm the account the invite is for, so this PC did not join it, and the invite was not used. Name that account: run this again with --account <id> (Settings → Manage account in Ovis shows it, or ovis status --json on a PC already in it), or run in a terminal on this PC: $(join_command)" ;;
-    0) say "this PC is in the Ovis account the invite is for. Check: $(ovis_command) status --json" ;;
-    3) say "the invite did not work: it is mistyped, used or expired (an invite works once, for 15 minutes), or for another account service. Add this PC with --add --account <id> instead (the Ovis apps no longer make invites)" ;;
-    4) say "the account the invite is for was not confirmed, so this PC did not join it, and the invite was not used" ;;
-    5) say "the invite is for another Ovis account than --account names, so this PC did not join it, and the invite was not used" ;;
-    6) say "this PC is in another Ovis account, so it did not join the invite's, and the invite was not used. To move it: $(ovis_command) logout, then run on this PC: $(join_command)" ;;
-    7) say "the account service asks this PC to wait, so it did not join your Ovis account yet; what ovis join said is above" ;;
-    8) say "your Ovis account has added as many PCs as it may for now, so this PC did not join it, and the invite was not used; what ovis join said is above" ;;
-    9) say "your Ovis account holds as many PCs as it can, so this PC did not join it: remove one in the Ovis app, then add this PC with --add --account <id>" ;;
-    10) say "the account service did not answer, so this PC did not join your Ovis account. Try again in a moment (the invite works for 15 minutes): $(join_command)" ;;
-    12) say "the relay or the account service is off on this PC, so it did not join your Ovis account; what ovis join said is above" ;;
-    13) say "the app stopped running, so this PC did not join your Ovis account. Once it runs, run on this PC: $(join_command)" ;;
-    14) say "nobody pressed Add for this PC while its card showed, so it did not join your Ovis account. Add this PC with --add --account <id> instead (the Ovis apps no longer make invites)" ;;
-    *) say "this PC did not join your Ovis account; what ovis join said is above" ;;
-  esac
 }
 
 # Who counts as this PC while it has no token: said before the PC is added, by whichever adds it.
@@ -849,9 +723,7 @@ herdr_command() {
 closing_lines() {
   echo
   running_lines
-  if [ -n "${join_given:-}" ]; then
-    join_lines
-  elif [ "$add_result" = done ]; then
+  if [ "$add_result" = done ]; then
     :
   elif [ -z "$add_name" ]; then
     say "this Ovis is from before it could add a PC to an account from its terminal: update it in Settings → Updates, then run this installer again"
@@ -925,10 +797,6 @@ rust_host_runs() {
   bounded 3 "$1" 1 1 true </dev/null >/dev/null 2>&1
 }
 
-keeper_runs() {
-  answers_usage "$1" "Usage: ovis-acp-keeper "
-}
-
 launcher_runs() {
   answers_usage "$1" "Usage: ovis-launcher "
 }
@@ -960,7 +828,7 @@ server_arch() {
 }
 
 # herdr's checkout stays at the version first installed: Settings → Updates builds each newer release
-# in the app's state dir and runs it from there (server/updater.ts, current.json).
+# in the app's state dir and runs it from there (apps/host/services/updates/updater.ts, current.json).
 running_code() {
   running_found=$(bun --no-env-file -e "$(release_js)" "$1" 2>/dev/null </dev/null) || running_found=""
   printf '%s\n' "${running_found:-$1}"
@@ -1123,7 +991,6 @@ binary_helper() {
   helper_dir="${2:-$stage/bin}"
   case "$1" in
     pty) helper_name=ovis-pty-sidecar helper_label="Rust PTY host" helper_probe=rust_host_runs helper_fetch=fetch without="terminals are mirrored" ;;
-    acpKeeper) helper_name=ovis-acp-keeper helper_label="ACP keeper" helper_probe=keeper_runs helper_fetch=companion_fetch without="ACP children are unavailable" helper_builds="linux-x64 linux-arm64 darwin-universal" ;;
     launcher) helper_name=ovis-launcher helper_label="Ovis launcher" helper_probe=launcher_runs helper_fetch=companion_fetch without="the plugin keeps Ovis running with its Bun launcher" helper_builds="linux-x64 linux-arm64 darwin-universal windows-x64" ;;
     *) return 1 ;;
   esac
@@ -1185,11 +1052,10 @@ binary_helper() {
 }
 
 # A failed or interrupted optional download is never inside the release being activated.
-# stage_companion <pty|acpKeeper|launcher> [repair]
+# stage_companion <pty|launcher> [repair]
 stage_companion() (
   case "$1" in
     pty) companion_name=ovis-pty-sidecar companion_label="Rust PTY host" companion_kind=pty ;;
-    acpKeeper) companion_name=ovis-acp-keeper companion_label="ACP keeper" companion_kind=keeper ;;
     launcher) companion_name=ovis-launcher companion_label="Ovis launcher" companion_kind=launcher ;;
     *) return 0 ;;
   esac
@@ -1293,7 +1159,7 @@ install_binary() {
   fi
   install_lock
   if binary_current; then
-    (stage="$OVIS_HOME/bin"; stage_companion pty repair; stage_companion acpKeeper repair; stage_companion launcher repair)
+    (stage="$OVIS_HOME/bin"; stage_companion pty repair; stage_companion launcher repair)
     install_unlock
     say "Ovis $version is installed already in $OVIS_HOME; nothing to do for the server"
     return 0
@@ -1327,7 +1193,6 @@ install_binary() {
   [ -f "$stage/dist/index.html" ] || refuse "ovis-dist.tar.gz holds no index.html"
   rm -f "$stage/ovis-dist.tar.gz"
   binary_helper pty || :
-  stage_companion acpKeeper
   stage_companion launcher
   rm -rf "$verify_dir"
   release_name="$version-${stage##*.stage-}"
@@ -1410,7 +1275,7 @@ pick_runtime() {
   fi
 }
 
-# The settings file of Ovis on herdr-core (core_dirs), which its service hands scripts/plugin.ts as
+# The settings file of Ovis on herdr-core (core_dirs), which its service hands apps/cli/plugin.ts as
 # HERDR_PLUGIN_CONFIG_DIR, so a herdr plugin's settings found later are not read in its place; owner-only,
 # as the token in it needs.
 core_settings() {
@@ -1743,7 +1608,7 @@ herdr_failed() {
 
 ref_not_moved() {
   [ -n "${OVIS_REF:-${HERDR_WEB_UI_REF:-}}" ] || return 0
-  # What git answers, by the rule scripts/plugin-launch.ts (checkoutCommit) and install.ps1 read the installed commit
+  # What git answers, by the rule apps/cli/plugin-launch.ts (checkoutCommit) and install.ps1 read the installed commit
   # by: a checkout's top level has its commit; a folder inside another repository (--show-prefix names its path there:
   # git would read that repository's commit, not the plugin's) or one git says is no repository has none; anything else
   # is git failing, which is said with git's first line (untranslated: LC_ALL=C). Only git's stdout is the prefix and
@@ -1883,7 +1748,7 @@ install_plugin() {
     ref_not_moved "$(plugin_root "$PLUGIN")"
   else
     say "installing the herdr plugin at $ref (herdr clones and builds it: about a minute)"
-    # a branch builds its own sources: the plugin's launcher (scripts/plugin-launch.ts) would otherwise run the
+    # a branch builds its own sources: the plugin's launcher (apps/cli/plugin-launch.ts) would otherwise run the
     # release binary of the branch's package.json version; a release tag takes its binary, or its sources without one
     plugin_source=${OVIS_FROM_SOURCE:-}
     case "$ref" in v[0-9]*.[0-9]*.[0-9]*) ;; *) plugin_source=1 ;; esac
@@ -1992,7 +1857,7 @@ pick_install() {
   case "$probe_status" in
     0) binary=1 ;;
     # any HTTP error (curl -f's 22) or no such file (37) reads as a release from before the compiled server: the source
-    # of the same tag over TLS. Todo 7 (the updater) narrows this to 404 only, as scripts/plugin-launch.ts has it
+    # of the same tag over TLS. Todo 7 (the updater) narrows this to 404 only, as apps/cli/plugin-launch.ts has it
     22 | 37)
       [ "$old_shape" = 0 ] || say "Ovis $ref's signed ovis-server.json has the shape from before this installer"
       if [ "$binary_home" = 1 ]; then
@@ -2041,7 +1906,7 @@ EOF
   mv -f "$OVIS_HOME/plugin/.herdr-plugin.toml.new" "$OVIS_HOME/plugin/herdr-plugin.toml"
 }
 
-# The plugin's own Ovis, by the state dir herdr gives the plugin (scripts/plugin-state.ts): without it, `stop` takes
+# The plugin's own Ovis, by the state dir herdr gives the plugin (apps/cli/plugin-state.ts): without it, `stop` takes
 # ~/.local/state/ovis whenever a live server is recorded there, which is Ovis on herdr-core's, or one started by hand.
 stop_plugin_server() {
   (
@@ -2093,36 +1958,14 @@ Installs Ovis for this user (and herdr where it is missing), and leaves it runni
 
   --add               end with \`ovis add\`: this PC signs in to your Ovis account, at a terminal you answer at
   --account <id>      your Ovis account's id (ovis status on a PC already in it shows it): the add asks nothing
-                      (alone, it means --add), and a join checks the invite is for that account
-  --join-file <path>  join your Ovis account with an invite line you already have (the Ovis apps no longer make
-                      them): a file holding it ($JOIN_PREFIX…). Nothing is signed in to on this PC
-  --join <line>       the same with the line itself, which then shows in the process list to every user of this PC:
-                      use --join-file or OVIS_JOIN instead
+                      (alone, it means --add)
   --no-service        where herdr is not running, start it once and set up no service or lingering
   --help              this text
 
-Where arguments cannot be given, the same as variables: OVIS_ADD=1, OVIS_ADD_ACCOUNT=<id>, OVIS_JOIN=<line>,
+Where arguments cannot be given, the same as variables: OVIS_ADD=1, OVIS_ADD_ACCOUNT=<id>,
 OVIS_NO_SERVICE=1. Also OVIS_REF=<branch or tag>, OVIS_FROM_SOURCE=1, OVIS_RUNTIME=herdr|herdr-core and
 OVIS_TAILSCALE_HTTPS_PORT=<port>. More: https://github.com/$REPO/blob/main/docs/guide.md#quick-start
 EOF
-}
-
-# The invite's line, from where it was given ($join_given: argument, file or env), trimmed as `ovis join` trims it, and
-# refused before anything is installed unless it has a join line's shape (shared/pc-invite.ts): its prefix,
-# then base64url only, at most JOIN_MAX characters. `ovis join` reads the rest. Nothing of it is ever printed: it holds the
-# invite's key. A file is read only when it is a regular file (a FIFO would hold the install), and never named back.
-read_join() {
-  if [ "$join_given" = file ]; then
-    case "$join_file" in /*) join_path=$join_file ;; *) join_path="$(pwd)/$join_file" ;; esac
-    [ -f "$join_path" ] && [ -r "$join_path" ] || fail "--join-file names no file you can read (a file holding the invite's line). Nothing was installed. $USAGE"
-    join_line=$(dd if="$join_path" bs=4097 count=1 2>/dev/null) || fail "could not read the file --join-file names. Nothing was installed. $USAGE"
-  fi
-  join_line=$(printf '%s\n' "$join_line" | awk '{ sub(/^[ \t\r]+/, ""); sub(/[ \t\r]+$/, ""); if ($0 != "") { out = out (n++ ? "\n" : "") $0 } } END { printf "%s", out }')
-  join_shaped=1
-  case "$join_line" in "$JOIN_PREFIX"?*) ;; *) join_shaped=0 ;; esac
-  case "${join_line#"$JOIN_PREFIX"}" in *[!A-Za-z0-9_-]*) join_shaped=0 ;; esac
-  [ "${#join_line}" -le "$JOIN_MAX" ] || join_shaped=0
-  [ "$join_shaped" = 1 ] || fail "that is not an Ovis invite: an invite is one line that starts with $JOIN_PREFIX. Nothing was installed. $USAGE"
 }
 
 main() {
@@ -2133,29 +1976,12 @@ main() {
   case "$account" in -*) fail "OVIS_ADD_ACCOUNT takes your Ovis account's id (ovis status on a PC already in it shows it). $USAGE" ;; esac
   no_service=0
   [ "${OVIS_NO_SERVICE:-}" != 1 ] || no_service=1
-  join_given=""
-  join_line=""
-  join_file=""
-  join_path=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --add) add=1 ;;
       --account | --account=*)
         if [ "$1" = --account ]; then account=${2:-}; [ $# -lt 2 ] || shift; else account=${1#--account=}; fi
         case "$account" in "" | -*) fail "--account takes your Ovis account's id (ovis status on a PC already in it shows it). $USAGE" ;; esac
-        ;;
-      # the line itself is never named back, in any refusal
-      --join | --join=*)
-        [ -z "$join_given" ] || fail "give the invite one way only: --join-file <path>, OVIS_JOIN, or --join <line>. $USAGE"
-        if [ "$1" = --join ]; then join_line=${2:-}; [ $# -lt 2 ] || shift; else join_line=${1#--join=}; fi
-        case "$join_line" in "" | -*) fail "--join takes the invite's line, which starts with $JOIN_PREFIX. $USAGE" ;; esac
-        join_given=argument
-        ;;
-      --join-file | --join-file=*)
-        [ -z "$join_given" ] || fail "give the invite one way only: --join-file <path>, OVIS_JOIN, or --join <line>. $USAGE"
-        if [ "$1" = --join-file ]; then join_file=${2:-}; [ $# -lt 2 ] || shift; else join_file=${1#--join-file=}; fi
-        case "$join_file" in "" | -*) fail "--join-file takes the path of a file holding the invite's line. $USAGE" ;; esac
-        join_given=file
         ;;
       --no-service) no_service=1 ;;
       --help | -h)
@@ -2166,18 +1992,8 @@ main() {
     esac
     shift
   done
-  if [ -z "$join_given" ] && [ -n "${OVIS_JOIN:-}" ]; then
-    join_line=$OVIS_JOIN
-    join_given=env
-  fi
-  # the line is the installer's alone from here: nothing it starts (herdr, and so every terminal in it) is given it
-  unset OVIS_JOIN
-  if [ -n "$join_given" ]; then
-    [ "$add" = 0 ] || fail "a join adds this PC with an invite, and --add (OVIS_ADD=1) with a sign-in: give one of them. $USAGE"
-    read_join
-  fi
-  # the account named is the add asked for, or with an invite, the account the invite must be for
-  [ -z "$account" ] || [ -n "$join_given" ] || add=1
+  # the account named is the add asked for
+  [ -z "$account" ] || add=1
   case "$(uname -s)" in
     Linux) os=linux ;;
     Darwin) os=darwin ;;
@@ -2191,11 +2007,6 @@ main() {
   platform="$os-$arch"
   terminal=0
   [ ! -t 1 ] || terminal=1
-  # a join with no account named is confirmed by the person at this terminal: where nobody can answer, it is refused now,
-  # not after the install
-  if [ -n "$join_given" ] && [ -z "$account" ] && ! join_answerable; then
-    fail "a join where nobody can answer needs the account the invite is for: add --account <id> (Settings → Manage account in Ovis shows it, or ovis status --json on a PC already in it; OVIS_ADD_ACCOUNT=<id> where arguments cannot be given). Nothing was installed. $USAGE"
-  fi
   if [ "$os" = linux ] && ldd --version 2>&1 | grep -qi musl; then
     fail "the terminal addon has no build for musl (Alpine); use a glibc distribution"
   fi
@@ -2283,7 +2094,6 @@ main() {
 
   open_app
   add_pc
-  join_pc
 
   case ":$original_path:" in
     *":$BIN_DIR:"*) ;;
@@ -2314,10 +2124,8 @@ main() {
       [ "$star" != no ] || offer_star
     fi
   fi
-  # --account is a script's add, or an agent's, and a join was asked for with a key: the exit status tells whether this
-  # PC was added, or joined
-  [ -z "$account" ] || [ -n "$join_given" ] || [ "$add_result" = done ] || exit 1
-  [ -z "$join_given" ] || [ "$join_result" = 0 ] || exit 1
+  # --account is a script's add, or an agent's: the exit status tells whether this PC was added
+  [ -z "$account" ] || [ "$add_result" = done ] || exit 1
 }
 
 # the whole script is read before anything runs: under `curl | sh`, a command that reads stdin

@@ -1,23 +1,21 @@
-import { noteLocalCatalogPlatform } from "./localPlatform.ts";
 import { apiFetch } from "./api-request-id.ts";
-import { CompactAgentsError, expandMachine, type WireMachine } from "../../shared/compact-agents.ts";
-import { parsePreferencesConflict, type PreferencesConflict, type PreferencesPut, type SharedPreferences } from "../../shared/preferences.ts";
-import type { AlertWebhookSave, AlertWebhookView } from "../../shared/alert-webhook.ts";
-import type { SeenFinish, SeenPresentation } from "../../shared/seen.ts";
-import type { MemoryView } from "../../shared/memory.ts";
-import type { AgentCatalogResponse, AgentTabStarted } from "../../shared/agent-catalog.ts";
-import { AGENT_MODELS_MISSING_CODES, AGENT_MODELS_PATH, type AgentModels, type AgentModelsMissing } from "../../shared/agent-models.ts";
-import type { ConversationSearchResponse } from "../../shared/conversation-search.ts";
+import { CompactAgentsError, expandMachine, type WireMachine } from "../../packages/protocol/compact-agents.ts";
+import { parsePreferencesConflict, type PreferencesConflict, type PreferencesPut, type SharedPreferences } from "../../packages/protocol/preferences.ts";
+import type { AlertWebhookSave, AlertWebhookView } from "../../packages/protocol/alert-webhook.ts";
+import type { SeenFinish, SeenPresentation } from "../../packages/protocol/seen.ts";
+import type { AgentCatalogResponse, AgentTabStarted } from "../../packages/protocol/agent-catalog.ts";
+import { AGENT_MODELS_MISSING_CODES, AGENT_MODELS_PATH, type AgentModels, type AgentModelsMissing } from "../../packages/protocol/agent-models.ts";
+import type { ConversationSearchResponse } from "../../packages/protocol/conversation-search.ts";
 import { resumeConnectionTraces } from "./connectionTrace.ts";
-import type { PullRequestCheckLog, PullRequestMergeRequest, PullRequestView } from "../../shared/pull-request.ts";
-import type { SystemReport } from "../../shared/system.ts";
-import type { PaneModelChange, PaneModelChanged, PaneModelState } from "../../shared/pane-model.ts";
-import type { MovePlanResponse, MoveStartRequest, MoveStopAllOffer, MoveStopAllRequest, MoveStopRequest } from "../../shared/runtime-move.ts";
-import type { EditableText, PaneDocuments, TextSaved, TextSaveRequest } from "../../shared/files.ts";
+import type { PullRequestCheckLog, PullRequestMergeRequest, PullRequestView } from "../../packages/protocol/pull-request.ts";
+import type { SystemReport } from "../../packages/protocol/system.ts";
+import type { PaneModelChange, PaneModelChanged, PaneModelState } from "../../packages/protocol/pane-model.ts";
+import type { MovePlanResponse, MoveStartRequest, MoveStopAllOffer, MoveStopAllRequest, MoveStopRequest } from "../../packages/protocol/runtime-move.ts";
+import type { EditableText, PaneDocuments, TextSaved, TextSaveRequest } from "../../packages/protocol/files.ts";
 import { parseSystemReport } from "./systemReport.ts";
-import { TAILNET_NODE_ROUTES, type TailnetNodesAnswer } from "../../shared/tailnet-nodes.ts";
+import { TAILNET_NODE_ROUTES, type TailnetNodesAnswer } from "../../packages/protocol/tailnet-nodes.ts";
 import { otherPcServer } from "./relay/otherPcs.ts";
-import { LOCAL_MACHINE, machinePath, type OwnJoinRequest, type BridgeHealth, type HerdrCoreFacts, type HerdrIdentity, type HerdrRuntimeFacts, type Machine, type MachineRoster, type PcInstallJob, type PcInstallRequest, type PendingKey, type RuntimeName, type SetupAction, type SetupJob, type SetupRequest } from "../../shared/machines.ts";
+import { LOCAL_MACHINE, MACHINE_ACTIONS, MACHINE_ACTIONS_QUERY, machinePath, type OwnJoinRequest, type BridgeHealth, type HerdrCoreFacts, type HerdrIdentity, type HerdrRuntimeFacts, type Machine, type MachineRoster, type PcInstallJob, type PcInstallRequest, type PendingKey, type RuntimeName, type SetupAction, type SetupJob, type SetupRequest } from "../../packages/protocol/machines.ts";
 import type {
   WorkspaceMoved,
   HerdrPane,
@@ -105,21 +103,20 @@ import type {
   WorktreeOpened,
   WorktreeRemoved,
   ZoomPaneRequest,
-  AcpHold,
-} from "../../shared/protocol.ts";
-import { SUPPORTED_AGENT_KINDS } from "../../shared/supported-agents.ts";
-import type { PaneScrollInfo } from "../../shared/herdr-api.generated.ts";
-import { readInstalledNotes, readUpdateNotes, type HerdrUpdateStatus, type InstalledNotes, type UpdateNotes, type UpdateRequest, type UpdateStatus } from "../../shared/update.ts";
-import type { AlertPrefs } from "../../shared/notify-policy.ts";
-import type { TelemetryChange, TelemetryStatus } from "../../shared/telemetry.ts";
-import type { VoiceConfigUpdate, VoiceStatus } from "../../shared/voice.ts";
-import { MAX_ATTACHMENT_BYTES } from "../../shared/attachments.ts";
+} from "../../packages/protocol/protocol.ts";
+import { SUPPORTED_AGENT_KINDS } from "../../packages/protocol/supported-agents.ts";
+import type { PaneScrollInfo } from "../../packages/protocol/herdr-api.generated.ts";
+import { readInstalledNotes, readUpdateNotes, type HerdrUpdateStatus, type InstalledNotes, type UpdateNotes, type UpdateRequest, type UpdateStatus } from "../../packages/protocol/update.ts";
+import type { AlertPrefs } from "../../packages/protocol/notify-policy.ts";
+import type { TelemetryChange, TelemetryStatus } from "../../packages/protocol/telemetry.ts";
+import type { VoiceConfigUpdate, VoiceStatus } from "../../packages/protocol/voice.ts";
+import { MAX_ATTACHMENT_BYTES } from "../../packages/protocol/attachments.ts";
 import { uploadableImage } from "./composerImageMime.ts";
 import { t } from "./i18n.ts";
 import { chatReadDeadlineMs, withChatReadDeadline } from "./chatReadDeadline.ts";
 import { movingHerdrFocus } from "./followFocus.ts";
 import { observeWaitingClock, waitingKey } from "./sentWaiting.ts";
-import type { UsageAccountRemoval, UsageLoginAccounts, UsageLoginCode, UsageLoginFollowed, UsageLoginPrompt, UsageLoginProvider, UsageLoginRequest, UsageLoginStarted } from "../../shared/usage-login.ts";
+import type { UsageAccountRemoval, UsageLoginAccounts, UsageLoginCode, UsageLoginFollowed, UsageLoginPrompt, UsageLoginProvider, UsageLoginRequest, UsageLoginStarted } from "../../packages/protocol/usage-login.ts";
 import { PROVIDER_NAME } from "./usage-provider-names.ts";
 
 const USAGE_PROVIDERS_QUERY = `providers=${Object.keys(PROVIDER_NAME).join(",")}`;
@@ -364,7 +361,7 @@ export interface RelayCode {
   readonly server_id: string;
   /** the app the code is typed in: `OVIS_RELAY_APP_URL`, app.ovis.sh unless set; absent from an older PC, which offers codes on app.ovis.sh only */
   readonly app?: string;
-  /** the relay the code waits on, for a PC that asks another for its code (server/tailnet-pcs.ts); absent from an older PC, which holds codes on Ovis's relay */
+  /** the relay the code waits on, for a PC that asks another for its code (apps/host/services/machines/tailnet-pcs.ts); absent from an older PC, which holds codes on Ovis's relay */
   readonly relay?: string;
 }
 
@@ -528,7 +525,7 @@ const LOCALIZED_ERRORS: Readonly<Record<string, () => string>> = {
   pc_add_account_unavailable: () => t("Can't add a PC right now. Try again in a moment."),
   remote_response_too_large: () => t("The other PC's answer was larger than this app accepts"),
   remote_response_invalid: () => t("The other PC's answer could not be read"),
-  // what a PC answers a device it refuses: where the act can be done instead (server/devices.ts, server/auth.ts; local_only
+  // what a PC answers a device it refuses: where the act can be done instead (apps/host/services/access/devices.ts, apps/host/services/access/auth.ts; local_only
   // from a PC from before account devices had a paired device's rights), so a dialog never shows the PC's own English
   older_device: () => t("Remove it on that PC, or from a device that was added to that PC before it."),
   local_required: () => t("Do this on that PC itself."),
@@ -1104,51 +1101,6 @@ export async function focusPane(paneId: string, machineId = "local"): Promise<vo
   await sendJson(machinePath(machineId, "pane/focus"), "POST", { pane_id: paneId } satisfies FocusPaneRequest);
 }
 
-/** POST /api/pane/turn/cancel: a person's Stop on an ACP child. Its turn is cancelled and the agent that started it gets no new turn until it is handed back. */
-export async function holdAcpChild(paneId: string, machineId = "local"): Promise<void> {
-  await sendJson(machinePath(machineId, "pane/turn/cancel"), "POST", { pane_id: paneId });
-}
-
-/**
- * POST /api/fap `interrupt`: a person's Stop through the terminal driver (FAP design 2.5, step 2), which presses the
- * agent's stop key only while hc says its turn runs. Nothing more when FAP answered with an outcome, or `unavailable`
- * (hc may have pressed the key already). `refused` when it kept the key back on purpose: a dialog is open, where Esc
- * would answer it (Codex reads it as "No"), or a person holds the session; no key may go then. `press` on another
- * refusal, a failed request or an older PC, where the caller presses the Stop key itself as before.
- */
-export async function fapInterrupt(paneId: string, machineId: string, press: () => void, refused: (why: "waiting_human" | "taken_over") => void): Promise<void> {
-  let code: unknown;
-  try {
-    const answer = await (await sendJson(machinePath(machineId, "fap"), "POST", { contract: "fap/1", verb: "interrupt", args: { session: paneId } })).json() as { kind?: unknown; error?: { code?: unknown } };
-    if (answer.kind === "interrupted") return;
-    code = answer.error?.code;
-  } catch { return press(); }
-  if (code === "waiting_human" || code === "taken_over") refused(code);
-  else if (code !== "unavailable") press();
-}
-
-/** One of the owner's "Always allow" pairs: an agent (as its card named it) that starts on another PC with no card. */
-export interface AlwaysPair { readonly id: string; readonly caller: string; readonly pane: string; readonly machine: { readonly id: string; readonly name: string }; readonly by: string; readonly at: number }
-/** GET /api/agent-tools/always: this PC's pairs; none where agent tools do not run (an older PC, the demo). */
-export async function alwaysPairs(): Promise<readonly AlwaysPair[]> {
-  try { return (await getJson<{ pairs: AlwaysPair[] }>("/api/agent-tools/always")).pairs; } catch { return []; }
-}
-/** DELETE /api/agent-tools/always: takes a pair back at once; its agent asks again for its next start there. */
-export async function revokeAlwaysPair(id: string): Promise<void> {
-  await sendJson(`/api/agent-tools/always?id=${encodeURIComponent(id)}`, "DELETE", {});
-}
-
-/** POST /api/pane/turn/release: hands a stopped ACP child back, for the hold its pane reports (HerdrPane `acp_hold`). */
-export async function releaseAcpChild(paneId: string, hold: AcpHold, machineId = "local"): Promise<void> {
-  await sendJson(machinePath(machineId, "pane/turn/release"), "POST", { pane_id: paneId, ...hold });
-}
-
-/** POST /api/pane/turn/cancel-children: the same Stop on every ACP child the pane started; `failed` names the panes that did not take it. */
-export async function holdAcpChildren(paneId: string, machineId = "local"): Promise<{ failed: string[] }> {
-  const answer = await (await sendJson(machinePath(machineId, "pane/turn/cancel-children"), "POST", { pane_id: paneId })).json() as { failed?: unknown };
-  return { failed: Array.isArray(answer.failed) ? answer.failed.filter((pane): pane is string => typeof pane === "string") : [] };
-}
-
 /** GET /api/pane/model: the models and efforts the pane's agent offers and runs; 404 where it cannot be changed from here. */
 export async function fetchPaneModel(paneId: string, machineId = "local", signal?: AbortSignal): Promise<PaneModelState> {
   return getJson<PaneModelState>(machinePath(machineId, `pane/model?${new URLSearchParams({ pane_id: paneId }).toString()}`), { cache: "no-store", ...(signal ? { signal } : {}) });
@@ -1242,9 +1194,7 @@ export async function fetchAgentCatalog(machineId = "local", signal?: AbortSigna
   if (signal?.aborted) end();
   else signal?.addEventListener("abort", end, { once: true });
   try {
-    const answer = await getJson<AgentCatalogResponse>(`${machinePath(machineId, "agent-catalog")}?${USAGE_PROVIDERS_QUERY}${recheck ? "&recheck=1" : ""}`, { signal: bounded.signal, cache: "no-store" });
-    if (machineId === "local") noteLocalCatalogPlatform(answer.platform);
-    return answer;
+    return await getJson<AgentCatalogResponse>(`${machinePath(machineId, "agent-catalog")}?${USAGE_PROVIDERS_QUERY}${recheck ? "&recheck=1" : ""}`, { signal: bounded.signal, cache: "no-store" });
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", end);
@@ -1364,7 +1314,7 @@ export async function mergePullRequest(target: PullRequestTarget, merge: Pick<Pu
   await sendJson(machinePath(machineId, "workspace/pr/merge"), "POST", { ...(target.paneId ? { pane_id: target.paneId } : {}), ...(target.directory ? { directory: target.directory } : {}), ...merge } satisfies PullRequestMergeRequest);
 }
 
-export type { CreateTabRequest, CreateWorkspaceRequest } from "../../shared/protocol.ts";
+export type { CreateTabRequest, CreateWorkspaceRequest } from "../../packages/protocol/protocol.ts";
 
 /**
  * POST /api/workspace/create: a new herdr workspace (and an agent started in its root
@@ -1464,7 +1414,7 @@ export async function removeWorktree(request: RemoveWorktreeRequest, machineId =
 
 export async function fetchPaneCommands(paneId: string, machineId = "local"): Promise<SlashCommand[]> {
   // a read that never answers would be shared by every later caller for good: it fails at a deadline instead,
-  // past the 45 s the server waits for a scan before it answers 503 (server/commands.ts COMMANDS_WAIT_MS)
+  // past the 45 s the server waits for a scan before it answers 503 (apps/host/panes/commands.ts COMMANDS_WAIT_MS)
   return (await withChatReadDeadline((signal) => getJson<{ commands: SlashCommand[] }>(machinePath(machineId, `pane/commands?pane_id=${encodeURIComponent(paneId)}`), { signal }), 4 * chatReadDeadlineMs(machineId))).commands;
 }
 
@@ -1587,7 +1537,7 @@ export async function fetchPushSubscriptionStatus(subscription: PushSubscription
 
 export function fetchBridgeHealth(): Promise<BridgeHealth> { return getJson("/api/health?scope=bridge"); }
 export async function fetchMachines(signal?: AbortSignal, full = false): Promise<Machine[]> {
-  const response = await apiFetch(full ? "/api/machines" : "/api/machines?compact_agents=1", { signal });
+  const response = await apiFetch(full ? `/api/machines?${MACHINE_ACTIONS_QUERY}` : `/api/machines?compact_agents=1&${MACHINE_ACTIONS_QUERY}`, { signal });
   if (!response.ok) throw await errorFrom("/api/machines", response);
   if (full) return ((await response.json()) as { machines: Machine[] }).machines;
   const { machines } = (await response.json()) as { machines: WireMachine[] };
@@ -1598,11 +1548,11 @@ export async function fetchMachines(signal?: AbortSignal, full = false): Promise
 }
 /**
  * GET /api/machines?verify_source_boot: the roster, and the boot id of the server behind `machineId`
- * proved during this very request (shared/protocol.ts). Null when the server proves nothing: a
+ * proved during this very request (packages/protocol/protocol.ts). Null when the server proves nothing: a
  * refusal, or an older server that ignored the query.
  */
 export async function verifySourceBoot(machineId: string, signal: AbortSignal): Promise<{ machines: Machine[]; boot_id: string } | null> {
-  const path = `/api/machines?verify_source_boot=${encodeURIComponent(machineId)}`;
+  const path = `/api/machines?verify_source_boot=${encodeURIComponent(machineId)}&${MACHINE_ACTIONS_QUERY}`;
   const bounded = new AbortController();
   const end = () => bounded.abort();
   const timer = setTimeout(end, 20_000);
@@ -1644,13 +1594,13 @@ export interface SshCandidate {
 }
 export const findSshCandidates = () => machineRequest<{ pcs: SshCandidate[] }>("/ssh-candidates");
 /**
- * A PC of this PC's Tailscale login whose Ovis lets this PC in as its owner (server/tailnet-pcs.ts); `outdated`: older
+ * A PC of this PC's Tailscale login whose Ovis lets this PC in as its owner (apps/host/services/machines/tailnet-pcs.ts); `outdated`: older
  * than 0.5; `server_id`: the relay ID that PC names itself (absent from an older server), for display only.
  */
 export interface TailnetPc { readonly name: string; readonly url: string; readonly relay: string | null; readonly outdated: boolean; readonly server_id?: string | null }
 export const findTailnetPcs = () => machineRequest<{ pcs: TailnetPc[] }>("/tailnet");
 /** POST /api/machines/address: pairs with another PC's Ovis at that https address by the six-digit code it shows, and adds it. */
-export const addAddressPc = (address: string, code: string) => machineRequest<{ machine: Machine }>("/address", "POST", { address, code });
+export const addAddressPc = (address: string, code: string) => machineRequest<{ machine: Machine }>("/address", "POST", { address, code, actions: MACHINE_ACTIONS });
 /** Another PC of the account as the page read it from the account's directory: its key checked against its id here too. */
 export interface AccountPcEntry { readonly server_id: string; readonly server_public_key: string; readonly relay: string; readonly name: string }
 const ACCOUNT_PC_RELAY = "/api/machines/relay/account";
@@ -1658,7 +1608,7 @@ const ACCOUNT_PC_RELAY = "/api/machines/relay/account";
 export function openAccountPc(pc: Omit<AccountPcEntry, "name"> & { readonly direct?: readonly string[]; readonly name?: string }, publicKey: string, signal: AbortSignal, refusedPairing?: string): Promise<{ machine: Machine }> {
   return getJson(`${ACCOUNT_PC_RELAY}/open`, {
     method: "POST", headers: { "content-type": "application/json", "x-herdr-machine": "1" },
-    body: JSON.stringify({ pc, public_key: publicKey, refused_pairing: refusedPairing }), signal,
+    body: JSON.stringify({ pc, public_key: publicKey, refused_pairing: refusedPairing, actions: MACHINE_ACTIONS }), signal,
   });
 }
 
@@ -1713,7 +1663,7 @@ export async function answerAccountPcSign(id: string, signature: string, signal:
   if (!response.ok) throw await errorFrom(url, response);
 }
 
-/** `offline`: the relay said no PC answered; `unreachable`: anything else kept its answer away (server/relay-pc.ts VouchedSupport). */
+/** `offline`: the relay said no PC answered; `unreachable`: anything else kept its answer away (apps/host/services/machines/relay-pc.ts VouchedSupport). */
 export type AccountPcState = "ready" | "outdated" | "offline" | "unreachable";
 export const checkAccountPcs = (pcs: readonly AccountPcEntry[]) => machineRequest<{ pcs: { server_id: string; state: AccountPcState; retry_after_ms?: number }[] }>("/relay/account/check", "POST", { pcs });
 /** POST /api/machines/relay/account/start: the key this PC would hold for that PC, for the admission to name; ApiError `account_pc_outdated` for an older one. */
@@ -1775,15 +1725,6 @@ export async function removeAlertWebhook(): Promise<void> {
 export async function testAlertWebhook(): Promise<void> {
   const response = await apiFetch("/api/alerts/webhook/test", { method: "POST" });
   if (!response.ok) throw await errorFrom("/api/alerts/webhook/test", response);
-}
-
-/** Settings → Memory (server/memory/routes.ts): the notes, and a person's change to them */
-export function fetchMemory(folder: string | null): Promise<MemoryView> {
-  return getJson<MemoryView>(folder === null ? "/api/memory" : `/api/memory?${new URLSearchParams({ folder }).toString()}`, { cache: "no-store" });
-}
-
-export async function memoryRequest<T>(action: "add" | "edit" | "confirm" | "remove" | "discard" | "discard-run", body: unknown): Promise<T> {
-  return (await (await sendJson(`/api/memory/${action}`, "POST", body)).json()) as T;
 }
 
 /** PUT /api/voice/config: ApiError 409 `key_from_env` when the key comes from OVIS_OPENAI_API_KEY. */

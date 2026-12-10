@@ -1,10 +1,10 @@
-import type { ClientMessage, ClientRole, PendingMessage, ServerFeature, ServerMessage } from "../../shared/protocol.ts";
+import type { ClientMessage, ClientRole, PendingMessage, ServerFeature, ServerMessage } from "../../packages/protocol/protocol.ts";
 import { receiptResumeId } from "./receiptResume.ts";
-import { ACCOUNT_OPENS_ALL_CAPABILITY, type NoticeAnswer, type NoticeSeen } from "../../shared/account-devices-api.ts";
-import { OUTPUT_STALLED_CLOSE_CODE } from "../../shared/terminal-flow.ts";
-import { promptSet } from "../../shared/secret-prompt.ts";
-import { opensZstdStream, TERMINAL_ZSTD, zstdStream } from "../../shared/terminal-zstd.ts";
-import type { BrowserInput } from "../../shared/browser-input.ts";
+import { ACCOUNT_OPENS_ALL_CAPABILITY } from "../../packages/protocol/account-devices-api.ts";
+import { OUTPUT_STALLED_CLOSE_CODE } from "../../packages/protocol/terminal-flow.ts";
+import { promptSet } from "../../packages/protocol/secret-prompt.ts";
+import { opensZstdStream, TERMINAL_ZSTD, zstdStream } from "../../packages/protocol/terminal-zstd.ts";
+import { MACHINE_ACTIONS } from "../../packages/protocol/machines.ts";
 import { ConnectionTrace } from "./connectionTrace.ts";
 import { snapshotTimeoutMs } from "./snapshot.ts";
 import { abandonNativeReads, getTransport, type Transport, type WebSocketLike } from "./transport.ts";
@@ -159,8 +159,6 @@ export class HerdrSocket {
   private terminalHistory = false;
   private machineEventsOffered: boolean | null = null;
   private machineEventsNotifyOffered = false;
-  /** the `server-browser…` words of this connection's latest features frame (trusted or not) or snapshot: the PC's browser is the PC's, not one herdr's */
-  private browserFeatures = new Set<ServerFeature>();
   private readonly outputSeen = new Set<string>();
   /**
    * per pane, its output stream (`flow.stream_id`) on this connection: the offset it reached, its zstd decoder once
@@ -404,7 +402,6 @@ export class HerdrSocket {
     this.lifetime = null;
     this.terminalHistory = false;
     this.machineEventsOffered = null;
-    this.browserFeatures = new Set();
     this.featuresSeen = new Promise((resolve) => { this.markFeatures = resolve; });
     this.clearConnectTimer();
     this.connectTimer = window.setTimeout(() => {
@@ -535,7 +532,6 @@ export class HerdrSocket {
         this.terminalHistory = (message.features ?? []).includes("terminal-history");
         this.machineEventsOffered = message.features?.includes("machine-events") ?? false;
         this.machineEventsNotifyOffered = message.features?.includes("machine-events-notify") ?? false;
-        this.browserFeatures = new Set((message.features ?? []).filter((feature) => feature.startsWith("server-browser")));
       }
       if ((message.type === "features" && this.featuresTrusted(message)) || message.type === "snapshot") {
         const first = !this.featuresKnown;
@@ -980,7 +976,7 @@ export class HerdrSocket {
   get machineEventsNotify(): boolean { return this.machineEventsNotifyOffered; }
 
   setMachineEvents(enabled: boolean, notify = false): void {
-    if (this.machineEventsOffered) this.send({ type: "machine-events", enabled, compact_agents: true, ...(notify ? { notify: true } : {}) });
+    if (this.machineEventsOffered) this.send({ type: "machine-events", enabled, compact_agents: true, actions: MACHINE_ACTIONS, ...(notify ? { notify: true } : {}) });
   }
 
   on(handler: Handler): () => void {
@@ -1136,13 +1132,6 @@ export class HerdrSocket {
     return this.accountOpensAllSaid === false;
   }
 
-  /** Device table T57: says what was seen, or answers one notice; only to a PC that offers it. True when sent. */
-  sendNotice(message: NoticeSeen | NoticeAnswer): boolean {
-    if (!this.accountOpensAll()) return false;
-    this.rawSend(message);
-    return true;
-  }
-
   hasTerminalHistory(): boolean {
     return this.terminalHistory;
   }
@@ -1200,47 +1189,9 @@ export class HerdrSocket {
     return this.features.has("conversation-search");
   }
 
-  /** whether the PC runs a browser of its own for its agents (server/browser-host/host.ts) */
-  hostsBrowser(): boolean {
-    return this.browserFeatures.has("server-browser");
-  }
-
-  /**
-   * whether it runs one with its setting on, so its agents' tabs are there to read: a PC that has one turned off says
-   * `server-browser-off` (one from before that word was there says nothing and is read as on)
-   */
-  runsBrowser(): boolean {
-    return this.hostsBrowser() && !this.browserFeatures.has("server-browser-off");
-  }
-
-  /** whether the PC would, but has no Chrome or Edge, so its owner may download Chrome for Testing for it (server/browser-host/download.ts) */
-  offersBrowserDownload(): boolean {
-    return this.browserFeatures.has("server-browser-download");
-  }
-
-  /** whether this connection may take an agent's tab of that browser from its agent (server/browser-host/control.ts) */
-  controlsBrowser(): boolean {
-    return this.connected && this.mode === "interact" && this.features.has("browser-control");
-  }
-
-  /** takes an agent's tab of the PC's own browser, or gives it back; never queued or replayed: a hold ends with its connection */
-  browserControl(tab: string, action: "take" | "give"): void {
-    this.send({ type: "browser-control", tab, action });
-  }
-
-  /** the holder's input in that tab */
-  browserInput(tab: string, input: BrowserInput): void {
-    this.send({ type: "browser-input", tab, input });
-  }
-
   /** Whether this connection may take a held pane from another web bridge: a server that knows how, and not observing. */
   canTakeOver(): boolean {
     return this.connected && this.mode === "interact" && this.features.has("take-over");
-  }
-
-  /** Whether this PC answers FAP for a device (POST /api/fap, stage 4): the chat's Stop then goes through its driver. */
-  drivesFap(): boolean {
-    return this.connected && this.mode === "interact" && this.features.has("fap-events");
   }
 
   /** Explicitly takes the pane's attach slot; never queued or replayed on reconnect. */
@@ -1267,11 +1218,6 @@ export class HerdrSocket {
     state.keepSize = true;
     state.releaseSizeOwed = false;
     if (drove && this.mode === "interact") this.send({ type: "release-size", pane_id: paneId });
-  }
-
-  holdsSize(paneId: string): boolean {
-    const state = this.attached.get(paneId);
-    return state !== undefined && !state.keepSize;
   }
 
   offersWindowsFit(paneId: string): boolean { return this.attached.get(paneId)?.fitOffered === true; }
@@ -1469,14 +1415,10 @@ export class HerdrSocket {
     })();
   }
 
-  canInsert(): boolean {
-    return this.connected && this.mode === "interact" && this.features.has("terminal-insert");
-  }
-
   /**
    * Types the terminal's input line into the pane without Enter, straight to the socket, and
    * settles once the bridge says herdr has the bytes (insert-result): never on the frame leaving.
-   * `text` is one line of the draft, as written (shared/terminal-insert.ts). A bridge without
+   * `text` is one line of the draft, as written (packages/protocol/terminal-insert.ts). A bridge without
    * "terminal-insert" gets nothing at all: no input or submit stands in for it. null when offline
    * or observing; a connection that drops settles it as not confirmed, and nothing is tried again.
    */
@@ -1543,7 +1485,7 @@ export class HerdrSocket {
 
   /**
    * Whether this bridge takes a `secret` at `prompt`: one every bridge with masked input reads, or one of a set of
-   * prompts it lists. `secret-prompts-2` is #3566's set, `secret-prompts-3` everything shared/secret-prompt.ts reads now.
+   * prompts it lists. `secret-prompts-2` is #3566's set, `secret-prompts-3` everything packages/protocol/secret-prompt.ts reads now.
    */
   private takesPrompt(prompt: string): boolean {
     const set = promptSet(prompt);

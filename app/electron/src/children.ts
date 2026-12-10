@@ -4,10 +4,10 @@ import { chmodSync, copyFileSync, cpSync, createWriteStream, existsSync, mkdirSy
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
-import { ovisName } from "../../../server/legacy-env.ts";
-import type { Saved } from "../../../shared/desktop-command-listener.ts";
-import { WINDOW_SECRET_ENV } from "../../../shared/machines.ts";
-import { isFile, processStart, runProcess, windowsProcessQuery, withoutInherited } from "../../../shared/desktop-process.ts";
+import type { Saved } from "../../../packages/protocol/desktop-command-listener.ts";
+import { WINDOW_SECRET_ENV } from "../../../packages/protocol/machines.ts";
+import { RENAMED } from "../../../apps/host/platform/legacy-env.ts";
+import { isFile, processStart, runProcess, windowsProcessQuery, withoutInherited } from "../../../packages/protocol/desktop-process.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -62,7 +62,7 @@ export function coreEnv(base: Env, execPath: string = process.execPath): Env {
  * with its state in the app's own folder. A herdr plugin's or supervisor's settings the app was
  * started under are dropped: this server is neither.
  */
-export async function serverEnv(base: Env, options: { hc: string; stateDir: string; port: number; browserDoor?: string; commandDir?: string; windowSecret?: string; terminalPath?: () => Promise<string | null> }, platform: NodeJS.Platform = process.platform): Promise<Env> {
+export async function serverEnv(base: Env, options: { hc: string; stateDir: string; port: number; commandDir?: string; windowSecret?: string; terminalPath?: () => Promise<string | null> }, platform: NodeJS.Platform = process.platform): Promise<Env> {
   const env: Env = {
     ...coreEnv(base),
     OVIS_RUNTIME: "herdr-core",
@@ -73,17 +73,15 @@ export async function serverEnv(base: Env, options: { hc: string; stateDir: stri
     HOST: "127.0.0.1",
     PORT: String(options.port),
     OVIS_DESKTOP_APP: "1",
-    // where the built-in browser's endpoint for agents is written (browserCdp.ts); the server offers it only with this
-    ...(options.browserDoor ? { OVIS_BROWSER_CDP: options.browserDoor } : {}),
-    // the folder of the app's `ovis` command (terminalCommand.ts), put last on its terminals' PATH (server/herdr-core/terminal-env.ts)
+    // the folder of the app's `ovis` command (terminalCommand.ts), put last on its terminals' PATH (apps/host/herdr-core/terminal-env.ts)
     ...(options.commandDir ? { OVIS_TERMINAL_COMMAND_DIR: options.commandDir } : {}),
     // what the app's own window proves itself with (main.ts markOwnWindow); only the one made for this launch
     ...(options.windowSecret ? { [WINDOW_SECRET_ENV]: options.windowSecret } : {}),
   };
   // an endpoint the app did not name (none on Windows) is not taken from the environment it was started in
-  const dropped = new Set(["HERDR_PLUGIN_ROOT", "HERDR_SOCKET", "OVIS_MANAGED", "OVIS_BOOT_ID", "OVIS_TOKEN", ...(options.browserDoor ? [] : ["OVIS_BROWSER_CDP"]), ...(options.windowSecret ? [] : [WINDOW_SECRET_ENV])]);
-  // the server would take a dropped setting back from its name before the rename (server/legacy-env.ts)
-  for (const name of Object.keys(env)) if (dropped.has(name) || dropped.has(ovisName(name) ?? "")) delete env[name];
+  const dropped = new Set(["HERDR_PLUGIN_ROOT", "HERDR_SOCKET", "OVIS_MANAGED", "OVIS_BOOT_ID", "OVIS_TOKEN", ...(options.windowSecret ? [] : [WINDOW_SECRET_ENV])]);
+  // the server would take a dropped setting back from its name before the rename (apps/host/platform/legacy-env.ts)
+  for (const name of Object.keys(env)) if (dropped.has(name) || dropped.has(RENAMED[name] ?? "")) delete env[name];
   if (platform === "darwin" && options.terminalPath) {
     // A GUI launch may have only the system PATH. Keep the shell's search order without searching the working directory.
     try {
@@ -281,7 +279,10 @@ export async function endLeftover(saved: Saved["server"], probe?: ProcessProbe):
   if (line === null) return false;
   const command = line.startsWith('"') ? line.slice(1) : line;
   // the binary's `serve`, or the server's source on Bun as an app from before the binary ran it
-  if (!command.startsWith(saved.bun) || !(SERVES.test(command.slice(saved.bun.length)) || command.includes(join("server", "index.ts")))) return false;
+  if (!command.startsWith(saved.bun)) return false;
+  const args = command.slice(saved.bun.length);
+  if (!SERVES.test(args) && !/^"?\s+/.test(args)) return false;
+  if (!SERVES.test(args) && !/(?:^|[\s"/\\])(?:server|apps[/\\]host)[/\\]index\.ts"?$/.test(args)) return false;
   // without a start time it cannot be told from another process that got the pid since: left alone
   if (saved.started === null) return false;
   // Records made before the CLI used them stored ps's time in the desktop app's local time zone.

@@ -1,4 +1,4 @@
-import type { PullRequestCheck, PullRequestCheckLog, PullRequestMergeMethod, PullRequestThread, PullRequestView } from "../../shared/pull-request.ts";
+import type { PullRequestCheck, PullRequestCheckLog, PullRequestMergeMethod, PullRequestThread, PullRequestView } from "../../packages/protocol/pull-request.ts";
 import { ApiError, routeMissing } from "./api.ts";
 import { codeFence } from "./diffLineNotes.ts";
 import type { Translate } from "./i18n.ts";
@@ -60,6 +60,7 @@ export function pullRequestErrorMessage(t: Translate, error: unknown, pc?: strin
     case "read_only": return t("This device can only watch.");
     case "invalid_cwd": case "pane_not_found": return `${pcPrefix}${t("The pane's folder could not be read.")}`;
     case "machine_offline": case "machine_unavailable": case "machine_timeout": return `${pcPrefix}${t("That PC is not reachable right now.")}`;
+    case null:
     default: return `${pcPrefix}${t("The pull request could not be loaded.")}`;
   }
 }

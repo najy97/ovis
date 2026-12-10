@@ -1,5 +1,5 @@
 /**
- * The hosted shell the Android app carries (docs/native-app.md, "The bundled shell"): a dist-shell copied into the
+ * The hosted shell the Android app carries: a dist-shell copied into the
  * app's assets, which the app serves at the hosted shell's own origin with no network (BundledShell.java), so a person
  * who updates from a build that loaded it from the network keeps that origin's storage: sign-in, keys and pairings.
  *
@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { SHELL_META } from "../../scripts/shell-build.ts";
-import { shellPoliciesOf } from "../../shared/web-policy.ts";
+import { shellPoliciesOf } from "../../packages/protocol/web-policy.ts";
 
 export type AppShell = "bundled" | "hosted";
 

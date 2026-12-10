@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CDPSession, Page } from "playwright-core";
-import { herdrRpc } from "../server/herdr/client.ts";
+import { herdrRpc } from "../apps/host/herdr/client.ts";
 import { delayInbound } from "./delay-inbound.ts";
 import { withLiveBrowser } from "./live-browser-harness.ts";
 import { shownRows } from "./shown-rows.ts";
@@ -124,7 +124,8 @@ await withLiveBrowser({ tempPrefix: "ovis-ime-echo-gap-" }, async ({ root, origi
     }
     const after = run.frames.filter((frame) => frame.t >= run.commits[0]!).length;
     assert.ok(after >= 10, `frames were recorded while typing (${after})`);
-    assert.deepEqual(missing, [], `a committed syllable was on no layer in ${missing.length} of ${after} frames at an ${ECHO_DELAY_MS} ms echo`);
+    const commitsAt = run.commits.map((t) => `${Math.round(t - run.commits[0]!)}ms`).join(", ");
+    assert.deepEqual(missing, [], `a committed syllable was on no layer in ${missing.length} of ${after} frames at an ${ECHO_DELAY_MS} ms echo (commits at ${commitsAt})`);
     assert.equal(run.frames.at(-1)!.echo, "", "nothing is held once every echo is drawn");
     console.log(`ok ${typed}: every committed syllable shown in all ${after} frames at an ${ECHO_DELAY_MS} ms echo`);
 

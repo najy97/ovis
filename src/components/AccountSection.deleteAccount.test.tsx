@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:te
 import { act } from "react";
 import { openPage, reactProps, type Page } from "../lib/page.fixture.ts";
 
-import { FakeAccountService } from "../../shared/account-service-fake.ts";
+import { FakeAccountService } from "../../packages/mux/account-service-fake.ts";
 import { indexedAccountStore } from "../lib/account/store.ts";
 import { fakeIndexedDB } from "../lib/indexedDB.fake.ts";
 import { SettingsProvider } from "../lib/settings.ts";
@@ -324,10 +324,10 @@ describe("deleting the account from Settings", () => {
 
   it("asks nothing after Manage account closed while the press still read the sign-in", async () => {
     await signedIn();
-    const { indexedAccountService } = await import("../lib/account/service.ts");
+    const { AccountService } = await import("../lib/account/service.ts");
     const read = Promise.withResolvers<void>();
-    const session = indexedAccountService.session.bind(indexedAccountService);
-    const held = spyOn(indexedAccountService, "session").mockImplementationOnce(async () => { await read.promise; return await session(); });
+    const session = AccountService.prototype.session;
+    const held = spyOn(AccountService.prototype, "session").mockImplementationOnce(async function (this: InstanceType<typeof AccountService>) { await read.promise; return await session.call(this); });
     await press("Delete account");
     await act(async () => { document.body.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click(); });
     await act(async () => { read.resolve(); });

@@ -17,6 +17,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { finished } from "node:stream/promises";
 import { DISPOSABLE_CONFIG_ENV, DISPOSABLE_CONFIG_FILE } from "./disposable-config.ts";
+import { releaseAsset } from "./release-asset.ts";
 import { testShellEnv } from "./test-shell.ts";
 import {
   artifactIdentity,
@@ -1017,6 +1018,7 @@ export async function main(groupSeams: GroupSeams & {
     specs.push({ name: "generated types are fresh", command: [bun, "run", "generate:types", "--check"] });
     specs.push({ name: "generated themes are fresh", command: [bun, "run", "generate:themes", "--check"] });
     specs.push({ name: "typecheck", command: [bun, "run", "typecheck"] });
+    specs.push({ name: "lint", command: [bun, "run", "lint"] });
     specs.push({ name: "build", command: [bun, "run", "build"] });
     specs.push({ name: "unit tests", command: [bun, "run", "test:unit"] });
   }
@@ -1416,7 +1418,8 @@ export async function main(groupSeams: GroupSeams & {
   const identity = spawnSync("git", ["config", "user.email"], { encoding: "utf8" }).stdout?.trim()
     ? {}
     : { GIT_AUTHOR_NAME: "check", GIT_AUTHOR_EMAIL: "check@example.invalid", GIT_COMMITTER_NAME: "check", GIT_COMMITTER_EMAIL: "check@example.invalid" };
-  const plain = { ...process.env, ...identity };
+  const plain: Record<string, string | undefined> = { ...process.env, ...identity };
+  delete plain["GITHUB_TOKEN"];
 
   let code = 0;
   try {
@@ -1433,7 +1436,9 @@ export async function main(groupSeams: GroupSeams & {
       if (code === 0 && !ending) {
         // beside build and the unit tests, which neither read nor write what it checks; a type error
         // still fails the run, once they have ended
-        const typecheck = run("typecheck", [bun, "run", "typecheck"], plain);
+        // lint's type-aware rules read the vendor declarations typecheck builds, so it runs once typecheck passed
+        const typecheck = run("typecheck", [bun, "run", "typecheck"], plain)
+          .then((typed) => typed === 0 && !ending ? run("lint", [bun, "run", "lint"], plain) : typed);
         code = await build(plain);
         if (todo.fast && code === 0 && !ending) code = await run("unit tests", [bun, "run", "test:unit"], plain);
         const typecheckCode = await typecheck;
@@ -1688,13 +1693,15 @@ async function actionlint(
   if (!existsSync(binary)) {
     const url = `https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT.version}/actionlint_${ACTIONLINT.version}_linux_amd64.tar.gz`;
     let archive: Uint8Array | null = null;
+    let failure = "download failed";
     for (let attempt = 1; attempt <= 3 && !archive; attempt++) {
       try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-        if (response.ok) archive = new Uint8Array(await response.arrayBuffer());
-      } catch {}
+        archive = new Uint8Array(await (await releaseAsset(url, { signal: AbortSignal.timeout(60_000) })).arrayBuffer());
+      } catch (error) {
+        failure = error instanceof Error ? error.message : failure;
+      }
     }
-    if (!archive) { fail(`could not fetch pinned actionlint ${ACTIONLINT.version}`); return 1; }
+    if (!archive) { fail(`could not fetch pinned actionlint ${ACTIONLINT.version}: ${failure}`); return 1; }
     const sha256 = createHash("sha256").update(archive).digest("hex");
     if (sha256 !== ACTIONLINT.sha256) { fail(`actionlint ${ACTIONLINT.version} archive did not match its pinned SHA-256`); return 1; }
     mkdirSync(dir, { recursive: true });

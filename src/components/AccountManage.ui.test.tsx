@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:te
 import { act, createElement } from "react";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 
-import type { PairedDevice } from "../../shared/protocol.ts";
+import type { PairedDevice } from "../../packages/protocol/protocol.ts";
 import * as Api from "../lib/api.ts";
 import * as Leave from "../lib/account/leave.ts";
+import { registeredDevices } from "../lib/account/registeredDevices.ts";
 import { ACCOUNT_PCS_CHANGED_EVENT } from "../lib/account/myPcs.ts";
 import * as Service from "../lib/account/service.ts";
 import * as Store from "../lib/account/store.ts";
@@ -16,6 +17,8 @@ import { DEVICES_REREAD_MS } from "./RegisteredDevices.tsx";
 import { HostedAccountGroup } from "./AccountHead.tsx";
 import { RelayShell } from "./RelayShell.tsx";
 import { keepShellAccount } from "../lib/account/hostedSignIn.ts";
+import { reportRead } from "../lib/relay/pcLinksReach.ts";
+import { pcLinksDeviceKey } from "../../packages/protocol/pc-links.ts";
 
 const NOW = Date.now();
 const ago = (minutes: number): string => new Date(NOW - minutes * 60_000).toISOString();
@@ -178,8 +181,33 @@ describe("Manage account's devices and PCs", () => {
     expect(shown[0]).toContain("Last use unknown");
     expect(shown[0]).not.toContain("This device");
     expect(shown[1]).toContain("This device");
-    expect(shown[1]).toContain("Last used 2026-11-30");
+    expect(shown[1]).toContain("In use now");
     expect(deviceReads).toBe(0);
+  });
+
+  it("shows the current Mac in use even when the account has no last-used day", async () => {
+    const response = registeredDevices({ device_removal: true, devices: [{ key: MY_KEY, no: 1, label: "Ovis Desktop (Mac)",
+      os: "macos", last_used_day: null, current: true, removed: false }] });
+    if (!response) throw new Error("Expected a device-management response");
+    registered = [...response.rows, { key: "phone", no: 2, label: "Phone", os: "android", lastUse: "2026-12-09", current: false }];
+    const root = await mount();
+    const names = [...one(root, '[data-testid="account-devices"]').querySelectorAll(".account-manage-name")];
+    expect(names.map(el => el.querySelector(".account-device-meta")?.textContent)).toEqual(["macOS · In use now", "Android · Last used 2026-12-09"]);
+    expect(names[0]?.textContent).toContain("Ovis Desktop (Mac) · This device");
+  });
+
+  it("dates a device from any source that has its day, the newest, when the account's own list has none", async () => {
+    // the account's list has no day for the phone yet; this PC's row of it and another PC's answer do
+    registered = [{ key: MY_KEY, no: 1, label: "Desk", os: "linux", lastUse: null, current: true },
+      { key: "phone-key", no: 2, label: "Phone", os: "android", lastUse: null, current: false },
+      { key: "tablet-key", no: 3, label: "Tablet", os: "android", lastUse: "2026-12-01", current: false }];
+    devices = [...devices.filter(d => d.account_key !== "phone-key"), device("Lost phone", { account: "acct", account_key: "phone-key", through_account: true, last_seen_at: "2026-12-07T00:00:00.000Z" })];
+    reportRead({ byPc: new Map(), connectedDevices: new Set(), deviceDays: new Map([[pcLinksDeviceKey("tablet-key"), "2026-12-08"], [pcLinksDeviceKey("phone-key"), "2026-12-06"]]) });
+    try {
+      const root = await mount();
+      const metas = [...one(root, '[data-testid="account-devices"]').querySelectorAll(".account-device-meta")].map(el => el.textContent);
+      expect(metas).toEqual(["Linux · In use now", "Android · Last used 2026-12-07", "Android · Last used 2026-12-08"]);
+    } finally { reportRead(null); }
   });
 
   describe("a My devices list left open", () => {
@@ -291,7 +319,7 @@ describe("Manage account's devices and PCs", () => {
       expect(rows(root, "account-pcs")).toEqual(["Seen recentlyDesk", "OffDead boxRemove", "Stranger · Not added: listed with a sign-in codeRemove"]);
       await act(async () => { one(one(root, "[data-unconfirmed-pc-row]"), "button").click(); });
       expect(textOf(dialog(root))).toContain("Stranger was listed in your account with a sign-in code and never added.");
-      await act(async () => { await press(root, "Remove"); });
+      await act(async () => { press(root, "Remove"); });
       expect(calls).toEqual([`remove ${"c".repeat(32)} listing l1`]);
     } finally { inShell = false; }
   });

@@ -3,8 +3,8 @@ import { act, createElement, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 
-import type { PairedDevice } from "../../shared/access.ts";
-import type { Machine } from "../../shared/machines.ts";
+import type { PairedDevice } from "../../packages/protocol/access.ts";
+import type { Machine } from "../../packages/protocol/machines.ts";
 import type { MyPc } from "../lib/account/myPcs.ts";
 import * as Api from "../lib/api.ts";
 import { SettingsProvider } from "../lib/settings.ts";
@@ -121,7 +121,7 @@ it("keeps the remaining twin's name tail when the other twin becomes a removed d
   const current = [first];
   const fetched = spyOn(Api, "fetchMachines").mockResolvedValue(current);
   const noop = () => {};
-  const desktop = { account: "acct", pcs: twins, status: new Map(), failures: new Map(), accountOff: new Set<string>(), signInAgain: null, recheck: noop, restore: noop, remove: noop };
+  const desktop = { account: "acct", pcs: twins, status: new Map(), failures: new Map(), accountOff: new Set<string>(), signInAgain: null, recheck: noop, restore: noop, remove: noop, fallbackFor: () => false };
   try {
     page.window.localStorage.setItem("ovis:removed-pcs", JSON.stringify([{ server_id: second.server_id, why: "here", account: "acct", at: 1 }]));
     await page.render(<SettingsProvider><PagePcs shown machines={current} desktop={desktop}>

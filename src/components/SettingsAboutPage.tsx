@@ -8,9 +8,9 @@ import { TerminalCommandRow } from "./TerminalCommandRow.tsx";
 import { SettingsBare, SettingsGroup, SettingsQuery, SettingsRow, Toggle } from "./SettingsControls.tsx";
 import { useSettings } from "../lib/settings.ts";
 import type { UpdatesModel } from "../lib/updates.ts";
-import { LOCAL_MACHINE, type HerdrCoreFacts, type HerdrRuntimeFacts, type RuntimeName } from "../../shared/machines.ts";
+import { LOCAL_MACHINE, type HerdrCoreFacts, type HerdrRuntimeFacts, type RuntimeName } from "../../packages/protocol/machines.ts";
 import { switchRuntime, fetchBridgeHealth } from "../lib/api.ts";
-import type { PluginActions } from "../../shared/protocol.ts";
+import type { PluginActions } from "../../packages/protocol/protocol.ts";
 import { useMachineApi } from "../lib/machineContext.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { RuntimeMove } from "./RuntimeMove.tsx";
@@ -52,7 +52,7 @@ function PluginsGroup() {
 
 /**
  * the PC's terminal runtime (herdr TUI or the Herdr app's core) and its move: Settings → PCs. `restoreScreen`: this PC's
- * own core takes hc's restore_screen (shared/machines.ts HerdrIdentity), offered as a switch under it
+ * own core takes hc's restore_screen (packages/protocol/machines.ts HerdrIdentity), offered as a switch under it
  */
 export function RuntimeFacts({ title, version, runtime, core, facts: healthFacts, bootId, onServerRestarted, onOpenPane, restoreScreen = false }: { title?: string; version: string | null; runtime: "herdr" | "herdr-core" | null; core: HerdrCoreFacts | null; facts: HerdrRuntimeFacts | null; bootId: string | null; onServerRestarted?: () => void; onOpenPane: (machineId: string, paneId: string) => void; restoreScreen?: boolean }) {
   const t = useT();
@@ -87,7 +87,6 @@ export function RuntimeFacts({ title, version, runtime, core, facts: healthFacts
   const onCore = served === "herdr-core";
   const target = facts?.switch_to ?? null;
   const hint = facts?.fallback === "no_herdr_core" ? t("The Herdr app was chosen here, but no herdr-core answered, so herdr TUI is shown.")
-    : facts?.fallback === "no_alt_runtime" ? t("alt-runtime was chosen here, but this Ovis cannot start it, so herdr TUI is shown.")
     : facts?.locked === "desktop" ? t("The Ovis desktop app always shows its own Herdr app's terminals. To show herdr TUI's terminals, run Ovis as a herdr plugin instead.")
     : facts?.locked === "env" ? t("OVIS_RUNTIME in Ovis's environment decides which terminals this PC shows; change it there to switch.")
     // where the OS does not serve herdr-core, setting OVIS_RUNTIME=herdr-core would stop Ovis: no how-to

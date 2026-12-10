@@ -20,7 +20,7 @@ import { createEmulator } from "../emulator/ghostty.ts";
 import type { Emulator, EmulatorError, EmulatorOptions, EmulatorResult } from "../emulator/index.ts";
 import { type Mods, typedKey } from "../input/decode.ts";
 
-/** the credit a frame pass of the loop hands out at most (row 25) */
+/** the credit a frame pass of the loop hands out at most */
 export const PASS_BUDGET = 512 * 1024;
 const SETTLE_LIMIT_MS = 10_000;
 /** the call `settle` sends down a socket line to learn that everything before it arrived */
@@ -522,7 +522,7 @@ export class Stage {
       if (performance.now() - started > SETTLE_LIMIT_MS) throw new Error(`the stage did not come to rest within ${SETTLE_LIMIT_MS}ms`);
       const before = this.activity();
       // over a real socket a frame can be on its way with nothing in flight here: a call on that line comes back after it
-      await Promise.all(this.screens.map((screen) => screen.overSocket && screen.link.state.kind === "Online" ? screen.link.call(BARRIER, {}).catch(() => {}) : null));
+      await Promise.all(this.screens.filter((screen) => screen.overSocket && screen.link.state.kind === "Online").map((screen) => screen.link.call(BARRIER, {}).catch(() => {})));
       await new Promise<void>((resolve) => setImmediate(resolve));
       // a `size` event the fake holds back (`late`) is still on its way
       const resting = this.core.heldEvents() === 0 && this.screens.every((screen) => screen.inflight === 0 && screen.link.state.kind !== "Connecting");

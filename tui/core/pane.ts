@@ -41,7 +41,7 @@
 
 import { type Channel, type ChannelHandlers, HcError } from "../../server/herdr-core/connection.ts";
 import type { Display, TerminalAttachParams } from "../../server/herdr-core/hc-api.generated.ts";
-import { TERMINAL_HISTORY_LINES } from "../../shared/terminal-flow.ts";
+import { TERMINAL_HISTORY_LINES } from "../../packages/protocol/terminal-flow.ts";
 import { createEmulator } from "../emulator/ghostty.ts";
 import type { Emulator, EmulatorOptions, EmulatorResult, EngineEvents } from "../emulator/index.ts";
 import type { InputEvent } from "../input/decode.ts";
@@ -459,7 +459,7 @@ class Pane {
     this.fail("attach", `${kind}: ${messageOf(error)}`);
   }
 
-  /** Gives the emulator the terminal's real size (S6); false when it cannot be fed now. */
+  /** Gives the emulator the terminal's real size, as the attach reply and `size` events report it; false when it cannot be fed now. */
   private fit(attempt: Attempt): boolean {
     const actual = this.size.actual;
     if (!actual || sameSize(attempt.grid, actual)) return true;

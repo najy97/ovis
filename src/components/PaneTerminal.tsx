@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fontSettled } from "../lib/fontFamily.ts";
 import type { GhosttyFit, GhosttyTerminal } from "../lib/ghostty/terminal.ts";
-import { ArrowLeft, ArrowUp, ChevronRight, ClipboardCheck, Clock, Eye, Pause, Quote, SendHorizontal, SquareTerminal, TextSelect, Trash2, TriangleAlert, Unplug, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, ChevronRight, ClipboardCheck, Clock, Eye, Quote, SendHorizontal, SquareTerminal, TextSelect, Trash2, TriangleAlert, Unplug, X } from "lucide-react";
 import "./PaneTerminal.css";
 
 import { HerdrSocket } from "../lib/ws.ts";
@@ -14,15 +14,13 @@ import { PaneCachedContext, PaneWatchedContext, PanePresentedContext, PaneFollow
 import { NO_MODIFIER_LATCH, NO_STICKY_MODIFIERS, releaseLatched, type ModifierLatch, type StickyModifiers } from "../lib/keys.ts";
 import { EMPTY_DRAFT, draftIsEmpty, HELD_RECORD_VERSION, restoreDraft, type InputDraft } from "../lib/draft.ts";
 import { useReconnectGrace } from "../lib/reconnectGrace.ts";
-import { looksLikeKey } from "../../shared/secret-prompt.ts";
+import { looksLikeKey } from "../../packages/protocol/secret-prompt.ts";
 import { messageQueues } from "../lib/messageQueue.ts";
 import { pendingMessages } from "../lib/pendingMessages.ts";
 import { heldOpenAtFold, heldOpenOnFocus, heldRefocusDue, heldRowError, heldRowsFold, heldRowsHidden, heldToggleShown, SHORT_PHONE_QUERY } from "../lib/heldRows.ts";
 import { arrangeNotices, dismissNotice, NO_DISMISSALS, settleDismissed, type DismissedNotices } from "../lib/composerNotices.ts";
-import { MAX_COMPOSER_CHARS, QUEUE_READY_STATUS, agentDisplayLabel, claudeMainAtRest, typedTerminalCommand } from "../lib/compose.ts";
-import { usePaneCommands } from "../lib/usePaneCommands.ts";
-import { paneCommandsNow } from "../lib/paneCommandCache.ts";
-import { autoReturnArmed, paneLensFlags, screenReturnArmed, type PeekRequest, type TerminalPeek } from "../lib/terminalPeek.ts";
+import { MAX_COMPOSER_CHARS, QUEUE_READY_STATUS, agentDisplayLabel, claudeMainAtRest } from "../lib/compose.ts";
+import { paneLensFlags, type PeekRequest, type TerminalPeek } from "../lib/terminalPeek.ts";
 import { chatComposerMounted } from "../lib/paneLens.ts";
 import { FrameGate, inputRowState, readScreen, readScreenLines, readsInputRow, type InputRowState } from "../lib/inputRow.ts";
 import { frameRows, viewRows } from "../lib/terminalScreen.ts";
@@ -34,8 +32,8 @@ import { appendQuote, formatTerminalQuote } from "../lib/terminalQuote.ts";
 import { canReadClipboardText, clipboardReadRefusal, copyText, readClipboardText } from "../lib/clipboard.ts";
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
 import { useSessionHistoryOffered } from "../lib/useSessionHistoryOffered.ts";
-import { paneStorageId } from "../../shared/machines.ts";
-import { labelledAgent } from "../../shared/supported-agents.ts";
+import { paneStorageId } from "../../packages/protocol/machines.ts";
+import { labelledAgent } from "../../packages/protocol/supported-agents.ts";
 import { KeyBar, LineKeysButton } from "./KeyBar.tsx";
 import { PaneFindContext } from "./PaneCanvas.tsx";
 import { TerminalInput, type TerminalInputHandle } from "./TerminalInput.tsx";
@@ -49,10 +47,8 @@ import { RenderBoundary } from "./RenderBoundary.tsx";
 import { Composer } from "./Composer.tsx";
 import { ComposerNotices, type ComposerNoticeRow } from "./ComposerNotices.tsx";
 import { PendingMessages } from "./PendingMessages.tsx";
-import type { AcpHold, AgentStatus, ClientRole, PlanSummary, ServerMessage } from "../../shared/protocol.ts";
-import { fapInterrupt, holdAcpChild, releaseAcpChild } from "../lib/api.ts";
+import type { AgentStatus, ClientRole, PlanSummary, ServerMessage } from "../../packages/protocol/protocol.ts";
 import { rememberUploadedImage } from "../lib/uploadedImages.ts";
-import { TERMINAL_HARNESSES } from "../../shared/harness-tool.ts";
 import type { PaneControls, PaneView } from "../lib/actions.ts";
 import { usePaneLane } from "../lib/chatLane.ts";
 import { quickReplyButtons, secretFieldOn, useSettings } from "../lib/settings.ts";
@@ -110,11 +106,8 @@ export interface PaneTerminalProps {
   agent?: string | null;
   agentStatus?: AgentStatus;
   agentSession?: string | null;
-  /** the session is only the one last seen on the pane's screen (shared/opencode-session.ts) */
+  /** the session is only the one last seen on the pane's screen (packages/protocol/opencode-session.ts) */
   agentSessionLastSeen?: boolean;
-  acpChild?: boolean;
-  /** a person stopped this ACP child (HerdrPane `acp_hold`) */
-  acpHold?: AcpHold;
   backgroundTasks?: number;
   plan?: PlanSummary | null;
   backgroundWait?: boolean;
@@ -210,8 +203,6 @@ export function PaneTerminal({
   agentStatus,
   agentSession = null,
   agentSessionLastSeen = false,
-  acpChild = false,
-  acpHold,
   backgroundTasks = 0,
   plan = null,
   backgroundWait = false,
@@ -248,7 +239,6 @@ export function PaneTerminal({
   openFileRef.current = openFile;
   const openWebPage = useContext(WebPanelContext);
   const machineId = useMachineId();
-  const commands = usePaneCommands(paneId, agent);
   const openWebRef = useRef((uri: string, shiftKey: boolean) => openWebPage?.(uri, shiftKey, machineId) ?? false);
   openWebRef.current = (uri, shiftKey) => openWebPage?.(uri, shiftKey, machineId) ?? false;
   const machineSessions = useMachineSessions();
@@ -495,8 +485,6 @@ export function PaneTerminal({
   const knownOutcomesRef = useRef<{ pane: string; ids: readonly string[] } | null>(null);
   const onChatOutcomes = useCallback((pane: string, ids: readonly string[]) => { knownOutcomesRef.current = { pane, ids }; }, []);
   const knownOutcomes = (pane: string | null): readonly string[] | null => pane !== null && knownOutcomesRef.current?.pane === pane ? knownOutcomesRef.current.ids : null;
-  const commandsRef = useRef(commands);
-  commandsRef.current = commands;
   const machineIdRef = useRef(machineId); machineIdRef.current = machineId;
   const agentRef = useRef(agent); agentRef.current = agent;
   // the agent the pane runs, for reading its screen: herdr's label stays the one shown
@@ -518,18 +506,7 @@ export function PaneTerminal({
   // The row as the send's receipt came, before the peek's own resize: the watch starts from it, since
   // the first frame for a new grid may be herdr's reflow of the old screen (FrameGate reflowing)
   const receiptRowRef = useRef<{ pane: string; text: string; state: InputRowState } | null>(null);
-  const showSentCommand = useCallback((pane: string, text: string, known: readonly string[] | null, seen: boolean) => {
-    const command = typedTerminalCommand(paneCommandsNow(pane, machineIdRef.current, agentRef.current) ?? commandsRef.current, text);
-    const open = onPeekRef.current;
-    if (command === null || open === undefined || paneRef.current !== pane || !activeRef.current || !presentedRef.current || !shownRef.current
-      || !chatMountedRef.current || observeRef.current || heldRef.current || endedRef.current || unsupportedRef.current) return;
-    if (coarseRef.current) stackRef.current?.querySelector<HTMLTextAreaElement>(".composer-text")?.blur();
-    const recorded = known !== null && autoReturnArmed(kindRef.current, text, command.name);
-    const watch = seen && kindRef.current !== null && screenReturnArmed(kindRef.current, text, command.name) ? kindRef.current : null;
-    const atReceipt = watch === null || frameGateRef.current.reflowing ? null : inputRowNow();
-    receiptRowRef.current = atReceipt === null ? null : { pane, text, state: atReceipt };
-    open({ command: `${command.trigger ?? "/"}${command.name}`, text, knownOutcomeIds: known, auto: recorded || watch !== null, watch, inputRowSeen: seen });
-  }, []);
+  const showSentCommand = useCallback((_pane: string, _text: string, _known: readonly string[] | null, _seen: boolean) => {}, []);
   const peekOutcome = useCallback((text: string) => {
     const open = onPeekRef.current;
     if (open === undefined || heldRef.current || unsupportedRef.current || text === "") { onOpenTerminalRef.current?.(); return; }
@@ -793,34 +770,8 @@ export function PaneTerminal({
     socketRef.current?.setMode(role);
   }, [role]);
 
-  const { pressKey, toggleModifier, abortTurn: abortTyped, dropSecondEscape } = useTypedKeys({ agent, agentStatus, barKeyRef, coarseRef, commitPendingText: commitComposing, compositionCommitPendingRef, composingRef, inputLineRef, modifiersRef, lockedRef, setLatch, consumeModifiers, paneId, reassertIfStaleRef, setInputError, socketRef, stopKeyRef, tRef, termRef });
+  const { pressKey, toggleModifier, abortTurn, dropSecondEscape } = useTypedKeys({ agent, agentStatus, barKeyRef, coarseRef, commitPendingText: commitComposing, compositionCommitPendingRef, composingRef, inputLineRef, modifiersRef, lockedRef, setLatch, consumeModifiers, paneId, reassertIfStaleRef, setInputError, socketRef, stopKeyRef, tRef, termRef });
   const { sendDraft, discardDraft, submitComposerMessage, sendComposerText, sendTerminalLine, insertTerminalText, reassertGrid, pressEnter, toggleDirect } = useTerminalSends({ activeRef, agent, cancelTouchRef, chatView, coarse, composingRef, directTyping, draft, draftHeldForRef, followCursorRef, heldRef, hostRef, inputLine, inputRowNow, keyboardHeld, keyboardOwnerRef, keyboardToggleFocusRef, lineFocus: lineRef, knownOutcomes, lineComposingRef, machineId, modifiersRef, consumeModifiers, onChatSuggestion, onImmediateSubmit: dropSecondEscape, paneId, paneRef, pendingEpochRef, pendingSubmissionsRef, reassertIfStaleRef, redrawGreeting, releaseRef, secretRef, sessionRef, setChatRefresh, setChatSent, setChatUnsent, setDraft, showSentCommand, socketRef, stillOpenNote, stillOpenRef, submitRetention, tRef, termRef, updateSettings });
-  // an ACP child's Stop is a person's hold (server/dispatch.ts): its turn is cancelled and the agent that called it gets no new turn
-  // a PC whose Ovis has no hold yet, or a child whose real TUI has the conversation, takes the Stop key instead
-  const [acpError, setAcpError] = useState<string | null>(null);
-  useEffect(() => { setAcpError(null); }, [paneId, acpHold?.child_id, acpHold?.generation]);
-  // an agent the terminal driver knows (its description has a terminal wire) stops through FAP, on a PC that has it:
-  // the key goes only while its turn runs. A dialog open (Esc would answer it: Codex reads it as "No") or a person's
-  // hold is said here (a notice in Chat, the banner in Terminal) and no key goes; another refusal, or an older PC,
-  // presses the Stop key here as before. The next Stop, or another pane, clears it, and a refusal that answers an
-  // earlier Stop or another pane is not shown
-  const [stopRefused, setStopRefused] = useState<string | null>(null);
-  const stopRequestRef = useRef(0);
-  useEffect(() => { stopRequestRef.current++; setStopRefused(null); }, [paneId, machineId]);
-  const abortTurn = acpChild && paneId !== null
-    ? () => { setAcpError(null); void holdAcpChild(paneId, machineId).catch(() => abortTyped()); }
-    : paneId !== null && agent !== null && TERMINAL_HARNESSES.includes(agent) && socketRef.current?.drivesFap()
-      ? () => {
-        const request = ++stopRequestRef.current;
-        setStopRefused(null);
-        void fapInterrupt(paneId, machineId, abortTyped, (why) => {
-          if (stopRequestRef.current !== request) return;
-          setStopRefused(why === "waiting_human"
-            ? t("Not stopped: the agent is waiting for an answer in the terminal. Answer it first.")
-            : t("Not stopped: a person took this session over. Check the terminal."));
-        });
-      }
-      : abortTyped;
 
   // what a paste into the line is for: this PC's pane on this connection, while it can type there.
   // Read at the tap and once the clipboard answers (TerminalInput.tsx): any difference drops the paste
@@ -1096,12 +1047,6 @@ export function PaneTerminal({
   if (paneId !== null) {
     const owner = paneStorageId(machineId, paneId);
     const takeOver = !observing && socketRef.current?.canTakeOver() === true;
-    // one notice per hold: a hold set again elsewhere draws a new button, so a press never hands back a hold it did not see
-    if (acpHold) noticeItems.push({
-      id: `${owner}:acp-hold:${acpHold.child_id}:${acpHold.generation}`, priority: "activity", revision: "", warning: acpError !== null, mark: <Pause />,
-      text: acpError ?? t("Stopped by you. The agent that called it cannot give it new work."),
-      actions: <button type="button" className="composer-notice-action" disabled={viewOnly} onClick={() => { setAcpError(null); void releaseAcpChild(paneId, acpHold, machineId).catch(() => setAcpError(t("Not handed back: Ovis could not reach this agent. Try again."))); }}>{t("Hand back")}</button>,
-    });
     if (held) noticeItems.push({
       id: `${owner}:held`, priority: "urgent", revision: takeOver ? "open-here" : "", warning: true, mark: <Unplug />,
       text: t("Another app has this pane open. It connects here as soon as that app lets go."),
@@ -1123,7 +1068,6 @@ export function PaneTerminal({
         <button type="button" className="icon-button" aria-label={t("Discard held input")} title={t("Discard held input")} onClick={discardDraft}><Trash2 aria-hidden="true" /></button>
       </>,
     });
-    if (stopRefused !== null) noticeItems.push({ id: `${owner}:stop-refused`, priority: "urgent", revision: stopRefused, warning: true, mark: <TriangleAlert />, text: stopRefused });
     if (clipboardNote) noticeItems.push({ id: `${owner}:clipboard`, priority: "notice", revision: clipboardNote, warning: false, mark: <ClipboardCheck />, text: clipboardNote });
     // a peek ended by hand over a screen still open in the terminal: the next message would land in it
     if (stillOpen !== null && stillOpen.pane === paneId) noticeItems.push({
@@ -1138,7 +1082,6 @@ export function PaneTerminal({
   const composerNotices = shownNotices.length > 0
     ? <ComposerNotices notices={shownNotices} onDismiss={(notice) => {
       if (notice.id.endsWith(":still-open")) { setStillOpen(null); return; }
-      if (notice.id.endsWith(":stop-refused")) { setStopRefused(null); return; }
       setDismissedNotices((dismissed) => dismissNotice(dismissed, notice));
     }} />
     : null;
@@ -1339,7 +1282,6 @@ export function PaneTerminal({
           </div>
         )}
         {!chatView && inputError && <div className="terminal-banner" role="status">{inputError}<button type="button" className="btn terminal-banner-action" onClick={() => setInputError(null)}>{t("Dismiss")}</button></div>}
-        {!chatView && stopRefused && <div className="terminal-banner" role="status">{stopRefused}<button type="button" className="btn terminal-banner-action" onClick={() => setStopRefused(null)}>{t("Dismiss")}</button></div>}
         <TerminalInputStatus waiting={paneId !== null && !chatView && !observing && connected && !inputReady && !held && !ended && !released}
           showPcFailure={presented && shown && !inputReady && !held && !released} />
         {paneId !== null && !chatView && released && <div className="terminal-banner" role="status">{t(watching ? idleView ? "View only while you are not typing here · type or click to type" : "View only while you use another window · click to type" : "Paused while you use another window")}</div>}

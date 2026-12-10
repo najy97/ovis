@@ -3,16 +3,15 @@
  * `--term-*` tokens of each theme for PaneTerminal's theme object.
  */
 
-import type { TelemetrySettings } from "../../shared/telemetry.ts";
-import { MAX_PINS, mirrorPalette, SHARED_SETTING_KEYS, type SharedSettingKey } from "../../shared/preferences.ts";
-import { browserBlockedSites } from "../../shared/browser-policy.ts";
-import { cutText } from "../../shared/cut-text.ts";
+import type { TelemetrySettings } from "../../packages/protocol/telemetry.ts";
+import { MAX_PINS, mirrorPalette, SHARED_SETTING_KEYS, type SharedSettingKey } from "../../packages/protocol/preferences.ts";
+import { cutText } from "../../packages/protocol/cut-text.ts";
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_THEME, terminalColors, themeColor as themeTableColor, type DrawnTheme, type ThemeId } from "./themes.ts";
 import { bootRows, drawnTheme, NO_CUSTOM_THEMES, sanitizeCustomThemes, type CustomThemes } from "./customThemes.ts";
 import { LANGUAGE_SETTINGS, languageLoaded, loadLanguage, LOCALE_TAGS, resolveLanguage, setCurrentLanguage, type Language, type LanguageSetting } from "./i18n.ts";
-import type { AlertPrefs, DoneAlerts } from "../../shared/notify-policy.ts";
-import { AGENT_GROUP_SORTS, type AgentGroupSort } from "../../shared/attention.ts";
+import type { AlertPrefs, DoneAlerts } from "../../packages/protocol/notify-policy.ts";
+import { AGENT_GROUP_SORTS, type AgentGroupSort } from "../../packages/protocol/attention.ts";
 import { chatFontStack, sanitizeFontFamily } from "./fontFamily.ts";
 import { fontScale, sanitizeUiFontSize, uiFontStack } from "./typography.ts";
 import { sanitizeKeyBarExtras, type KeyBarExtra } from "./keys.ts";
@@ -30,7 +29,7 @@ export type AgentOrder = "waiting" | "workspace" | "activity";
  * Name, and whether Name or Activity runs the other way (Z to A, the oldest change first)
  */
 export interface AgentSort { by: "order" | "name"; reverse: boolean }
-export { AGENT_GROUP_SORTS, type AgentGroupSort } from "../../shared/attention.ts";
+export { AGENT_GROUP_SORTS, type AgentGroupSort } from "../../packages/protocol/attention.ts";
 export type AgentMarks = "color" | "mono";
 export type UsageCount = "used" | "left";
 /** the limit a plan meter shows: the plan's week, or its short session (5 hours on Claude and Codex) */
@@ -70,8 +69,6 @@ import type { StatusIndicators } from "./status.ts";
 import { sanitizeGroupNames, sanitizeGroupOf } from "./namedAgentGroups.ts";
 import { WEB_LINK_TARGETS, type WebLinkTarget } from "./webPanel.ts";
 import { FILE_OPEN_TARGETS, type FilePresentation } from "./filePresentation.ts";
-import { browserToolChoices, type BrowserToolChoices } from "../../shared/browser-tools.ts";
-import { agentBrowserChoice, OVIS_AGENT_BROWSER, type AgentBrowserChoice } from "../../shared/browser-own.ts";
 import { CLAUDE_EFFORTS, CLAUDE_LAUNCH_MODES, CODEX_EFFORTS, CODEX_LAUNCH_MODES, launchChoiceFault, sanitizeAgentModels, sanitizeAgentPermissions, type AgentModels, type AgentPermissions, type ClaudeLaunchMode, type CodexLaunchMode } from "./agentLaunchMode.ts";
 
 /** Settings → the switch atop the sidebar: the PCs and workspaces list and the Agents list, or one of them alone */
@@ -131,12 +128,12 @@ export interface Settings {
   agentSort: AgentSort;
   agentMarks: AgentMarks;
   agentLocks: boolean;
-  /** Settings -> Experimental -> OpenCode: subagent ends from their session: the server ends an OpenCode subagent where its parent session's record does (server/opencode-subagents.ts); off, by its own rows */
+  /** Settings -> Experimental -> OpenCode: subagent ends from their session: the server ends an OpenCode subagent where its parent session's record does (apps/host/agents/opencode/opencode-subagents.ts); off, by its own rows */
   opencodeParentEnds: boolean;
-  /** Settings -> Experimental -> OMP on macOS herdr-core: the server reads an omp pane's chat from the session its omp holds open, through lsof (server/omp.ts ompHeldOpen); off, the chat there falls back to the terminal */
+  /** Settings -> Experimental -> OMP on macOS herdr-core: the server reads an omp pane's chat from the session its omp holds open, through lsof (apps/host/agents/omp/omp.ts ompHeldOpen); off, the chat there falls back to the terminal */
   ompHeldFiles: boolean;
   restoreReplacedServer: boolean;
-  /** hc 0.1.23's restore_screen: a terminal hc brings back after a loss shows the screen it lost (server/herdr-core/restore-screen.ts) */
+  /** hc 0.1.23's restore_screen: a terminal hc brings back after a loss shows the screen it lost (apps/host/herdr-core/restore-screen.ts) */
   restoreLostScreen: boolean;
   lockedAgents: string[];
   agentNamedGroups: boolean;
@@ -190,8 +187,6 @@ export interface Settings {
   /** a plain drag in a Codex pane is Codex's, which selects and scrolls its own history (lib/useTerminalMount.ts);
    *  off: Ovis's selection, which stops at the screen's edge but copies on every device */
   codexDrag: boolean;
-  /** Settings lists the Memory page, whose notes agents do not get yet (an Experimental switch until they do) */
-  memoryNotes: boolean;
   /** this device opens the pane herdr's own focus moves to (a `pane-focused` frame from the selected PC), as
    *  herdr's window does after `herdr tab focus` or a click there; off: only this device's own picks move it */
   followHerdrFocus: boolean;
@@ -253,11 +248,6 @@ export interface Settings {
   filesPanel: boolean;
   webLinks: WebLinkTarget;
   reuseExternalLinkTab: boolean;
-  /** the desktop app's built-in browser (app/electron/src/browserTabs.ts), which its main process reads from the server's
-   *  preferences: off until chosen, and then nothing of it (tabs, profiles, the agents' way in) exists */
-  builtInBrowser: boolean;
-  /** the sites the built-in browser never loads, with their subdomains, as shared/browser-policy.ts blockedSite keeps them */
-  browserBlockedSites: string[];
   /** the mode a Claude Code started from the new workspace, tab and worktree dialogs runs in (lib/agentLaunchMode.ts); default adds no flag */
   claudeLaunchMode: ClaudeLaunchMode;
   /** the same for Codex: a sandbox and approval preset */
@@ -270,12 +260,7 @@ export interface Settings {
   codexLaunchModel: string;
   /** and Codex's effort (`-c model_reasoning_effort=`) */
   codexLaunchEffort: (typeof CODEX_EFFORTS)[number] | "";
-  /** the browser tool each agent this PC's server starts is given (shared/browser-tools.ts); an agent absent gets none */
-  agentBrowserTools: BrowserToolChoices;
-  /** the browser agents' browser calls drive on the PC: the Ovis one, or the person's own (shared/browser-own.ts) */
-  agentBrowser: AgentBrowserChoice;
-  agentHarnessTool: HarnessToolSetting;
-  /** Settings -> Agents -> pi: a pi this PC's server starts asks before each shell command (server/approvals/pi.ts); off, it gets no approval extension */
+  /** Settings -> Agents -> pi: a pi this PC's server starts asks before each shell command (apps/host/approvals/pi.ts); off, it gets no approval extension */
   piApprovals: boolean;
   /** Settings -> Permissions: the permission flag each other agent starts with from Ovis (lib/agentLaunchMode.ts AGENT_PERMISSIONS); an agent absent adds none */
   agentPermissions: AgentPermissions;
@@ -290,10 +275,10 @@ export type DiffStyle = (typeof DIFF_STYLES)[number];
  * Settings field in the projection makes a new field require an explicit collection decision. */
 type TelemetrySourceSettings = Omit<Settings,
   "keyBarExtras" | "keyBarItems" | "keyBarCustomItems" | "keyBarOwnKeys" | "keyBarRevision" | "keyBarCustomStyle" | "shortcutOverrides" | "herdrPrefixKeys" | "terminalFontFamily" | "chatFontFamily" | "uiFontFamily"
-  | "quickReplies" | "agentLocks" | "lockedAgents" | "opencodeParentEnds" | "ompHeldFiles" | "restoreReplacedServer" | "restoreLostScreen" | "agentNamedGroups" | "agentGroupNames" | "agentGroupOf" | "usageOrder" | "usageHidden" | "fileOpen" | "filesPanel" | "webLinks" | "reuseExternalLinkTab" | "builtInBrowser" | "browserBlockedSites" | "claudeLaunchMode" | "codexLaunchMode"
-  | "claudeLaunchModel" | "claudeLaunchEffort" | "codexLaunchModel" | "codexLaunchEffort" | "agentBrowserTools" | "agentBrowser"
-  | "agentHarnessTool" | "piApprovals" | "agentPermissions" | "agentModels"
-  | "followHerdrFocus" | "sidebarPeek" | "sidebarBackgroundWorkspaces" | "codexDrag" | "memoryNotes" | "composerArtifacts" | "composerPasteSend" | "composerAttachLongPaste" | "composerBtw" | "terminalMirrorWrap" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "sidebarHideAgentsList" | "sidebarListSwitch" | "sidebarLists" | "foldHelpers" | "pcLoad"
+  | "quickReplies" | "agentLocks" | "lockedAgents" | "opencodeParentEnds" | "ompHeldFiles" | "restoreReplacedServer" | "restoreLostScreen" | "agentNamedGroups" | "agentGroupNames" | "agentGroupOf" | "usageOrder" | "usageHidden" | "fileOpen" | "filesPanel" | "webLinks" | "reuseExternalLinkTab" | "claudeLaunchMode" | "codexLaunchMode"
+  | "claudeLaunchModel" | "claudeLaunchEffort" | "codexLaunchModel" | "codexLaunchEffort"
+  | "piApprovals" | "agentPermissions" | "agentModels"
+  | "followHerdrFocus" | "sidebarPeek" | "sidebarBackgroundWorkspaces" | "codexDrag" | "composerArtifacts" | "composerPasteSend" | "composerAttachLongPaste" | "composerBtw" | "terminalMirrorWrap" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "sidebarHideAgentsList" | "sidebarListSwitch" | "sidebarLists" | "foldHelpers" | "pcLoad"
   | "expandThinking" | "foldWork" | "customThemes" | "markdownStyle" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "agentSort" | "terminalImages" | "terminalAttachButton"
   | "terminalKeyboardOnRequest" | "terminalFoldKeyBar" | "chatKeyRow" | "terminalDoubleTapPaste" | "keyBarHaptics" | "terminalSecretField" | "fileFontSize" | "fileFontBase" | "editTextFiles" | "reopenFileOnReturn" | "phoneTabs" | "workingStyle">;
 
@@ -309,7 +294,7 @@ export function telemetrySettingsSnapshot(settings: Settings): TelemetrySettings
     density: settings.density,
     sidebarRows: settings.sidebarRows,
     // Waiting first is herdr's workspace order with the waiting agents lifted: reported as that order, so the
-    // receiver's schema (shared/telemetry.ts, changed only with its deploy) keeps accepting the snapshot
+    // receiver's schema (packages/protocol/telemetry.ts, changed only with its deploy) keeps accepting the snapshot
     agentOrder: settings.agentOrder === "waiting" ? "workspace" : settings.agentOrder,
     agentMarks: settings.agentMarks,
     statusIndicators: settings.statusIndicators,
@@ -363,7 +348,7 @@ export function telemetrySettingsSnapshot(settings: Settings): TelemetrySettings
 
 export const SETTING_SCOPE = {
   theme: "shared", palette: "shared", darkTheme: "shared", lightTheme: "shared", markdownStyle: "shared", language: "shared", sidebarRows: "shared", agentOrder: "shared",
-  agentMarks: "shared", agentLocks: "shared", lockedAgents: "shared", opencodeParentEnds: "shared", ompHeldFiles: "shared", restoreReplacedServer: "shared", restoreLostScreen: "shared", agentNamedGroups: "shared", agentGroupNames: "shared", agentGroupOf: "shared", autoSendQueued: "shared", autoTabNames: "shared", showThinking: "shared", quickReplies: "shared", builtInBrowser: "shared", browserBlockedSites: "shared",
+  agentMarks: "shared", agentLocks: "shared", lockedAgents: "shared", opencodeParentEnds: "shared", ompHeldFiles: "shared", restoreReplacedServer: "shared", restoreLostScreen: "shared", agentNamedGroups: "shared", agentGroupNames: "shared", agentGroupOf: "shared", autoSendQueued: "shared", autoTabNames: "shared", showThinking: "shared", quickReplies: "shared",
   showQuickReplies: "shared", showUsage: "shared", usageCount: "shared",
   usageGlance: "shared", usageOrder: "shared", usageHidden: "shared", defaultView: "device", suggestionChip: "device",
   terminalInputMode: "device", keyBarExtras: "device", keyBarItems: "device", keyBarCustomItems: "device", keyBarOwnKeys: "device", keyBarRevision: "device", keyBarCustomStyle: "device", shortcutOverrides: "device", herdrPrefixKeys: "device", density: "device", phoneTabs: "device",
@@ -381,7 +366,6 @@ export const SETTING_SCOPE = {
   // a desk that follows herdr's focus must not move a phone open on another pane
   followHerdrFocus: "device",
   codexDrag: "device",
-  memoryNotes: "device",
   sidebarPeek: "device",
   sidebarBackgroundWorkspaces: "device",
   chatFontSize: "device", chatFontFamily: "device", fileFontSize: "device", fileFontBase: "device", uiFontSize: "device", uiFontFamily: "device", chatWidth: "device", enterSends: "device",
@@ -405,9 +389,6 @@ export const SETTING_SCOPE = {
   wrapCode: "device", editTextFiles: "device", reopenFileOnReturn: "device", diffStyle: "device", fileOpen: "device", filesPanel: "device", webLinks: "device", reuseExternalLinkTab: "device",
   claudeLaunchMode: "shared", codexLaunchMode: "shared",
   claudeLaunchModel: "shared", claudeLaunchEffort: "shared", codexLaunchModel: "shared", codexLaunchEffort: "shared",
-  agentBrowserTools: "shared",
-  agentBrowser: "shared",
-  agentHarnessTool: "shared",
   piApprovals: "shared",
   agentPermissions: "shared",
   agentModels: "shared",
@@ -479,7 +460,6 @@ export const DEFAULT_SETTINGS: Settings = {
   releasePaneAway: false,
   followHerdrFocus: false,
   codexDrag: false,
-  memoryNotes: false,
   sidebarPeek: false,
   sidebarBackgroundWorkspaces: false,
   chatFontSize: null,
@@ -527,17 +507,12 @@ export const DEFAULT_SETTINGS: Settings = {
   filesPanel: false,
   webLinks: "tab",
   reuseExternalLinkTab: false,
-  builtInBrowser: false,
-  browserBlockedSites: [],
   claudeLaunchMode: "default",
   codexLaunchMode: "default",
   claudeLaunchModel: "",
   claudeLaunchEffort: "",
   codexLaunchModel: "",
   codexLaunchEffort: "",
-  agentBrowserTools: {},
-  agentBrowser: OVIS_AGENT_BROWSER,
-  agentHarnessTool: HARNESS_TOOL_DEFAULT,
   piApprovals: true,
   agentPermissions: {},
   agentModels: {},
@@ -609,7 +584,6 @@ export const CHAT_LANE_MIN = 820;
  *  820px floor wins and is itself wider than Wide (see chatLaneLength). */
 export const CHAT_LANE_MAX_REM = 60;
 export const CHAT_LANE_RATIO = 0.7143;
-export const ROOT_FONT_PX = 16;
 
 function chatLaneFollow(paneWidth: number): number {
   if (!Number.isFinite(paneWidth)) return CHAT_LANE_MIN;
@@ -629,11 +603,6 @@ function chatLaneFollow(paneWidth: number): number {
  */
 export function chatLaneLength(paneWidth: number): string {
   return `min(max(${CHAT_LANE_MIN}px, ${CHAT_LANE_MAX_REM}rem), ${chatLaneFollow(paneWidth)}px)`;
-}
-
-export function chatLaneWidth(paneWidth: number, rootFontPx: number = ROOT_FONT_PX): number {
-  const root = Number.isFinite(rootFontPx) && rootFontPx > 0 ? rootFontPx : ROOT_FONT_PX;
-  return Math.min(Math.max(CHAT_LANE_MIN, CHAT_LANE_MAX_REM * root), chatLaneFollow(paneWidth));
 }
 
 function sanitizeAgentSort(raw: unknown): AgentSort {
@@ -725,7 +694,6 @@ export function sanitizeSettings(raw: unknown): Settings {
     releasePaneAway: typeof record["releasePaneAway"] === "boolean" ? record["releasePaneAway"] : DEFAULT_SETTINGS.releasePaneAway,
     followHerdrFocus: typeof record["followHerdrFocus"] === "boolean" ? record["followHerdrFocus"] : DEFAULT_SETTINGS.followHerdrFocus,
     codexDrag: record["codexDrag"] === true,
-    memoryNotes: record["memoryNotes"] === true,
     sidebarPeek: record["sidebarPeek"] === true,
     sidebarBackgroundWorkspaces: record["sidebarBackgroundWorkspaces"] === true,
     chatFontFamily: sanitizeFontFamily(record["chatFontFamily"]),
@@ -770,8 +738,6 @@ export function sanitizeSettings(raw: unknown): Settings {
     filesPanel: typeof record["filesPanel"] === "boolean" ? record["filesPanel"] : DEFAULT_SETTINGS.filesPanel,
     webLinks: WEB_LINK_TARGETS.find((target) => target === record["webLinks"]) ?? DEFAULT_SETTINGS.webLinks,
     reuseExternalLinkTab: typeof record["reuseExternalLinkTab"] === "boolean" ? record["reuseExternalLinkTab"] : DEFAULT_SETTINGS.reuseExternalLinkTab,
-    builtInBrowser: record["builtInBrowser"] === true,
-    browserBlockedSites: browserBlockedSites(record["browserBlockedSites"]),
     claudeLaunchMode: CLAUDE_LAUNCH_MODES.find((mode) => mode === record["claudeLaunchMode"]) ?? DEFAULT_SETTINGS.claudeLaunchMode,
     codexLaunchMode: CODEX_LAUNCH_MODES.find((mode) => mode === record["codexLaunchMode"]) ?? DEFAULT_SETTINGS.codexLaunchMode,
     // only a name the agent's launch takes: anything else would start it on a flag nobody chose
@@ -779,9 +745,6 @@ export function sanitizeSettings(raw: unknown): Settings {
     claudeLaunchEffort: CLAUDE_EFFORTS.find((level) => level === record["claudeLaunchEffort"]) ?? DEFAULT_SETTINGS.claudeLaunchEffort,
     codexLaunchModel: launchModel("codex", record["codexLaunchModel"]),
     codexLaunchEffort: CODEX_EFFORTS.find((level) => level === record["codexLaunchEffort"]) ?? DEFAULT_SETTINGS.codexLaunchEffort,
-    agentBrowserTools: browserToolChoices(record["agentBrowserTools"]),
-    agentBrowser: agentBrowserChoice(record["agentBrowser"]),
-    agentHarnessTool: harnessToolSetting(record["agentHarnessTool"]),
     piApprovals: typeof record["piApprovals"] === "boolean" ? record["piApprovals"] : DEFAULT_SETTINGS.piApprovals,
     agentPermissions: sanitizeAgentPermissions(record["agentPermissions"]),
     agentModels: sanitizeAgentModels(record["agentModels"]),
@@ -1325,4 +1288,3 @@ export function forgetPaneViews(given?: Pick<Storage, "length" | "key" | "remove
   }
   return keys.length;
 }
-import { HARNESS_TOOL_DEFAULT, harnessToolSetting, type HarnessToolSetting } from "../../shared/harness-tool.ts";

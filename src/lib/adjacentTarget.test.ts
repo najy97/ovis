@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 
-import type { Machine } from "../../shared/machines.ts";
+import type { Machine } from "../../packages/protocol/machines.ts";
 import { adjacentAgent, agentStepOrder, clearAgentStep, drawnAgentList, publishAgentRows, stepAgent, syncAgentStep, type AgentTarget, type DrawnAgentList } from "./adjacentTarget.ts";
 import { sidebarPinKey } from "./sidebarPins.ts";
 

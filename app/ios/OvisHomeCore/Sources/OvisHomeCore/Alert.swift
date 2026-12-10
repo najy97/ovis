@@ -1,11 +1,11 @@
 import Foundation
 
-/// A tapped alert (docs/native-app.md, Push in the app): the saved PC it is about and its pane's chat there, and
+/// A tapped alert: the saved PC it is about and its pane's chat there, and
 /// whether the page on screen is handed the pane or the alert's address opens. The decisions alone, which
 /// OvisPushPlugin and HerdrBridgeViewController carry out (AlertTests); PCStore.alertLink, alertTap and appPage are
 /// the Android twins.
 public enum Alert {
-    /// What the app reads of a PC's decrypted alert (shared/push.ts PushPayload) to open it: the rest is the
+    /// What the app reads of a PC's decrypted alert (packages/protocol/push.ts PushPayload) to open it: the rest is the
     /// extension's to show. `endpoint` and `serverId` say which PC sent it, where the PC names them.
     public struct Payload: Decodable, Equatable {
         public let pane: String?

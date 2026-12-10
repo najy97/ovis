@@ -1,6 +1,6 @@
 import { Monitor, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { ACCOUNT_OS_NAMES, accountLabel, placeName, type AccountAsker } from "../../shared/account-asker.ts";
+import { ACCOUNT_OS_NAMES, accountLabel, placeName, type AccountAsker } from "../../packages/protocol/account-asker.ts";
 import { ACCOUNT_PCS_CHANGED_EVENT } from "../lib/account/myPcs.ts";
 import { closePcNotice, pcNoticeClosed, unconfirmedPcNoticeKey } from "../lib/account/newPcNotice.ts";
 import { ACCOUNT_SIGN_OUT_EVENT, AccountServiceError, indexedAccountService, SignedOutError, type AccountService, type DirectoryPc } from "../lib/account/service.ts";
@@ -251,10 +251,10 @@ function UnconfirmedPcNotice({ pc, session, service, now, retry, onSignInAgain, 
         )}
         {young ? (
           <>
-            <button type="button" className="btn" disabled={busy} onClick={add}>{t("Add|account pc")}</button>
-            <button type="button" className="btn" disabled={busy} onClick={remove}>{t("No|account pc")}</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void add()}>{t("Add|account pc")}</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void remove()}>{t("No|account pc")}</button>
           </>
-        ) : <button type="button" className="btn" disabled={busy} onClick={remove}>{ranOut ? t("No|account pc") : t("Remove from my account")}</button>}
+        ) : <button type="button" className="btn" disabled={busy} onClick={() => void remove()}>{ranOut ? t("No|account pc") : t("Remove from my account")}</button>}
         <button type="button" className="icon-button update-notice-dismiss" disabled={busy} aria-label={t("Close")} title={t("Close")} onClick={onClose}><X aria-hidden="true" /></button>
       </div>
     </div>

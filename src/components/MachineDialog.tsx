@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Monitor, X } from "lucide-react";
-import type { Machine, PcInstallJob, SetupAction, SetupJob, SetupPhase } from "../../shared/machines.ts";
+import type { Machine, PcInstallJob, SetupAction, SetupJob, SetupPhase } from "../../packages/protocol/machines.ts";
 import type { AddPcPreset } from "../lib/actions.ts";
 import { answerMachineSetup, fetchHealth, fetchMachineSetup, fetchPcInstall, startMachineSetup, startPcInstall } from "../lib/api.ts";
 import { apiFetch } from "../lib/api-request-id.ts";
@@ -10,12 +10,11 @@ import { AccountService } from "../lib/account/service.ts";
 import { addOverSsh, sshAddListed, type SshAddOutcome } from "../lib/account/sshAdd.ts";
 import { indexedAccountStore, type AccountSession } from "../lib/account/store.ts";
 import { hostKeyFingerprints } from "../lib/hostKey.ts";
-import { sshOutputParts } from "../lib/sshOutput.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
 import { machineErrorText, previewVersion, setupErrorLines, setupStepText } from "../lib/userError.ts";
 import { describeProgress } from "../lib/bridgeProgress.ts";
-import { OwnOvisAddress, ownOvisAction } from "./MachineSidebar.tsx";
+import { OwnOvisAddress, ownOvisAction, SshOutput } from "./MachineSidebar.tsx";
 import "./Machines.css";
 import { useT } from "../lib/i18n.ts";
 import { ExternalLink } from "../lib/externalLink.ts";
@@ -36,6 +35,7 @@ function installStage(phase: PcInstallJob["phase"], t: ReturnType<typeof useT>):
     case "installing": return { stage: 3, label: t("Running the official installer…") };
     case "starting": return { stage: 4, label: t("Starting Ovis there…") };
     case "connecting_pc": return { stage: 5, label: t("Connecting to that PC's Ovis…") };
+    case "cancelled": case "connected": case "failed":
     default: return null;
   }
 }
@@ -128,9 +128,9 @@ export function MachineDialog({ machine, preset, updateRemote = false, onClose, 
         if (!cancelled) { setJob(next.action_required === "choose_herdr" && sentFor !== identityRef.current ? { ...next, action_required: null, found_herdr_sessions: undefined } : next); setError(null); }
       }
       catch (e) { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); }
-      if (!cancelled) timer = window.setTimeout(poll, 750);
+      if (!cancelled) timer = window.setTimeout(() => void poll(), 750);
     };
-    timer = window.setTimeout(poll, 750);
+    timer = window.setTimeout(() => void poll(), 750);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [job?.id, finished]);
   const clearSecret = () => { if (secretField.current) secretField.current.value = ""; };
@@ -260,9 +260,9 @@ export function MachineDialog({ machine, preset, updateRemote = false, onClose, 
         setInstall(next);
         if (["failed", "cancelled"].includes(next.phase)) return;
       } catch (e) { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); }
-      if (!cancelled) timer = window.setTimeout(poll, 750);
+      if (!cancelled) timer = window.setTimeout(() => void poll(), 750);
     };
-    timer = window.setTimeout(poll, 750);
+    timer = window.setTimeout(() => void poll(), 750);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [install?.id, installing]);
   const inheritedStarted = useRef(false);
@@ -357,11 +357,6 @@ function addedWords(outcome: SshAddOutcome | "adding" | "other-pc", t: ReturnTyp
     case "account-changed": return t("This PC's account changed while that PC was being added. Look for that PC in the account you added it to.");
     case "refused": case "disconnected": return t("It was not added to your account. Try again.");
   }
-}
-
-function SshOutput({ text }: { text: string }) {
-  const t = useT();
-  return <pre className="machine-ssh-output" aria-label={t("SSH output")}>{sshOutputParts(text).map((part, i) => part.type === "link" ? <ExternalLink kind="link" key={i} href={part.href}>{part.value}</ExternalLink> : part.value)}</pre>;
 }
 
 /**

@@ -2,14 +2,14 @@
  * The screen's one way to the Ovis server, for what only the server does: herdr's New worktree and Delete worktree
  * checkout... (git runs there, never in the screen). Two calls, the routes the web's dialogs use, on the address the
  * launcher handed over (start.ts `SCREEN_SERVER`), as `ovis status` reaches the app over TCP: with no token and no
- * cookie, so the server's own access rules decide (server/access.ts); a server that asks for more is said so, and nothing
+ * cookie, so the server's own access rules decide (apps/host/services/access/access.ts); a server that asks for more is said so, and nothing
  * else changes. The address must be this PC's loopback (127.0.0.0/8, ::1, localhost), plain http with no path; any other is
  * refused before a request leaves. A request goes to that origin and those two routes only, straight to it: never through a
  * proxy the environment names (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY), which would receive the request and could answer
  * for the server; a redirect is not followed (a 3xx is a refusal), and only an answer in the route's own shape counts as
  * done.
  */
-import { loopbackOrigin } from "../../shared/loopback-origin.ts";
+import { loopbackOrigin } from "../../packages/protocol/loopback-origin.ts";
 import type { WorktreeTarget } from "../model/effects.ts";
 import { SCREEN_DESKTOP_IDENTITY, SCREEN_DESKTOP_RECORD } from "../start.ts";
 
@@ -50,7 +50,7 @@ export function ovisServer(
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(CALL_MS), redirect: "manual", proxy: false,
     };
     if (record !== undefined) {
-      const { desktopCommandListener } = await import("../../shared/desktop-command-listener.ts");
+      const { desktopCommandListener } = await import("../../packages/protocol/desktop-command-listener.ts");
       const current = await desktopCommandListener(record);
       if (current === null || current.identity !== identity || `http://127.0.0.1:${current.port}` !== origin) {
         return { ok: false, code: "ovis_desktop_changed", message: "" };

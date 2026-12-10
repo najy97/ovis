@@ -8,15 +8,15 @@
  * worker scope and VAPID key), so a second PC never takes the first one's alerts. The host has
  * no code of its own: `_redirects` answers every such path with the one index.html, the manifest
  * and the worker (200 rewrites, the address stays), and `_headers` carries the policy the PC's
- * server would send, derived from it (server/static.ts `shellContentSecurityPolicy`).
+ * server would send, derived from it (apps/host/routes/static.ts `shellContentSecurityPolicy`).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Plugin } from "vite";
-import { relayEndpoint } from "../shared/relay-offer.ts";
-import { RENDER_HOST_HTML, RENDER_PATH } from "../shared/render-host.ts";
-import { GLOBAL_RELAY, REGIONAL_APPS, REGIONAL_RELAYS } from "../shared/relay-regions.ts";
-import { accountServiceOrigin, DEFAULT_ACCOUNT_SERVICE, IMMUTABLE_CACHE, KEPT_PATH, KEPT_SET_COOKIE, pagePolicy, REVALIDATE, SHELL_POLICY_FILES, shellContentSecurityPolicy } from "../shared/web-policy.ts";
+import { relayEndpoint } from "../packages/mux/relay-offer.ts";
+import { RENDER_HOST_HTML, RENDER_PATH } from "../packages/protocol/render-host.ts";
+import { GLOBAL_RELAY, REGIONAL_APPS, REGIONAL_RELAYS } from "../packages/protocol/relay-regions.ts";
+import { accountServiceOrigin, DEFAULT_ACCOUNT_SERVICE, IMMUTABLE_CACHE, KEPT_PATH, KEPT_SET_COOKIE, pagePolicy, REVALIDATE, SHELL_POLICY_FILES, shellContentSecurityPolicy } from "../packages/protocol/web-policy.ts";
 
 export const SHELL_MODE = "shell";
 export const SHELL_OUT_DIR = "dist-shell";
@@ -150,14 +150,14 @@ export function shellPolicies(): { page: string; render: string } {
 /**
  * Pages `_headers`: the shell's policy on everything, the render host's own policy on its path
  * (the first is detached there: Pages joins a header set twice with a comma), and the caching
- * rules the PC's server applies (server/static.ts): hashed assets for good, the shell, the worker
+ * rules the PC's server applies (apps/host/routes/static.ts): hashed assets for good, the shell, the worker
  * and the manifest revalidated on every load, under a PC's scope too. A hashed asset the deployment
  * lacks is a 404 (MISSING_ASSET_PAGE), never the page under the assets' year-long caching.
  */
 export function shellHeaders(): string {
   const policies = shellPolicies();
   return [
-    "# Derived from the PC server's policy: server/static.ts shellContentSecurityPolicy(Object.values(REGIONAL_APPS)) (scripts/shell-build.ts)",
+    "# Derived from the PC server's policy: apps/host/routes/static.ts shellContentSecurityPolicy(Object.values(REGIONAL_APPS)) (scripts/shell-build.ts)",
     "/*",
     `  Content-Security-Policy: ${policies.page}`,
     "",

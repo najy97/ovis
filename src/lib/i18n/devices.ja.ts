@@ -3,15 +3,12 @@
  * components/DevicesPanel.tsx, components/ConnectPhoneDialog.tsx, components/RelaySignIn.tsx, components/PhonePanel.tsx, components/PortalPanel.tsx,
  * components/PortalAuth.tsx, components/PortalInvite.tsx, components/RelayPanel.tsx,
  * components/PushTestControls.tsx, components/AccessGate.tsx, components/LanExposureNotice.tsx,
- * components/InstallHint.tsx, components/DesktopAppHint.tsx, lib/install.ts, lib/installHint.ts, lib/portalAuth.ts, and shared/portal.ts (PORTAL_AUTH_PROBLEMS).
+ * components/InstallHint.tsx, components/DesktopAppHint.tsx, lib/install.ts, lib/installHint.ts, lib/portalAuth.ts, and packages/protocol/portal.ts (PORTAL_AUTH_PROBLEMS).
  * Register and fixed terms follow ../i18n.ja.ts; a key another feature also uses goes there.
  */
 export const DEVICES_JA: Record<string, string> = {
   "Sign-in removed. Check this device's pairings on your PCs.": "サインアウトしました。各 PC でこのデバイスのペアリングを確認してください。",
   "My devices": "自分のデバイス",
-  "Device {number}": "デバイス {number}",
-  "Last used {date}": "最終使用日 {date}",
-  "Last use unknown": "使用履歴なし",
   "No registered devices.": "登録済みのデバイスはありません。",
   "This signs the device out. Pairings outside the account stay.": "このデバイスからサインアウトします。アカウント外のペアリングは残ります。",
   "To remove an older device, sign in again on this device.": "先に登録したデバイスを削除するには、このデバイスでもう一度サインインしてください。",
@@ -341,4 +338,6 @@ export const DEVICES_JA: Record<string, string> = {
   "The Tailscale devices could not be kept out. Try again.": "Tailscale デバイスを締め出せませんでした。もう一度試してください。",
   "Nothing was revoked. Try again.": "何も取り消されていません。もう一度試してください。",
   "Remove them on that PC, or from a device that was added to that PC before them.": "そのPCで削除するか、それらより前にそのPCに追加したデバイスから削除してください。",
+  "Choose…": "選ぶ…",
+  "Stop": "停止",
 };

@@ -6,13 +6,13 @@ import "./PendingKeys.css";
 import "./ConnectPhoneDialog.css";
 import "./DevicesPanel.css";
 
-import { ADDRESS_PC_FAILURES, type AddressPcFailure, type Machine } from "../../shared/machines.ts";
+import { ADDRESS_PC_FAILURES, type AddressPcFailure, type Machine } from "../../packages/protocol/machines.ts";
 import type { AddPcPreset } from "../lib/actions.ts";
 import { indexedAccountStore, type AccountProvider, type AccountSession } from "../lib/account/store.ts";
 import { pcAccountStatus, type PcAccountStatus } from "../lib/account/join.ts";
 import { listOfferedPc } from "../lib/account/addThisPc.ts";
 import { cancelPcMove, MOVE_STATUS_MS, moveFromGoneAccount, moveThisPc, pcMoveStatus } from "../lib/account/movePc.ts";
-import { decodeOffer } from "../../shared/relay-offer.ts";
+import { decodeOffer } from "../../packages/mux/relay-offer.ts";
 import { AccountService } from "../lib/account/service.ts";
 import type { AddConnectionTab } from "../lib/addConnectionRequest.ts";
 import { ACCOUNT_QR_ALONE_MS, ACCOUNT_QR_POLL_MS, ACCOUNT_QR_WATCH_EVENT, accountQrFindings, accountQrNoticeWaiting, accountQrPending, addedBy, holdAccountQrNotice, resetAccountQrWatch, stopAccountQrWatch, takeAccountQrNotice, watchEndedAccountQr, type AccountQrBaseline, type AccountQrStray } from "../lib/accountQrWatch.ts";
@@ -27,7 +27,7 @@ import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
 import { useSheetSwipe } from "../lib/sheets.ts";
 import { nativeModalOver, useFocusTrap } from "../lib/useFocusTrap.ts";
 import { announcePairingCode, announceQrCodeEnded, DEVICES_CHANGED_EVENT, inRelayShell, PAIRING_CODE_EVENT, tellOtherWindowsQrCodeEnded, type AnnouncedCode, type RelayState } from "../lib/useRelay.ts";
-import type { AccountMoveAnswer, AccountMoveStatus, PairingCode, PortalStatus, RemoteAccess } from "../../shared/protocol.ts";
+import type { AccountMoveAnswer, AccountMoveStatus, PairingCode, PortalStatus, RemoteAccess } from "../../packages/protocol/protocol.ts";
 import { CommandToCopy } from "./CommandToCopy.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { PROVIDER_NAMES } from "./AccountPcs.tsx";
@@ -478,6 +478,7 @@ function addressFailureText(t: ReturnType<typeof useT>, error: unknown): string 
     case "not_ovis": return t("No Ovis that pairs devices answered at that address. Update Ovis there, or check the address.");
     case "added": return t("That PC is already added.");
     case "self": return t("That address is this PC's own Ovis.");
+    case undefined:
     default: return t("That PC could not be added. Try again.");
   }
 }
@@ -549,7 +550,7 @@ export function SshTab({ found: { found, stateOf }, machines, onAddPc, onConnect
 
 /**
  * Add by address: another PC's Ovis by its https address takes the six-digit code that PC shows and opens it in this
- * window once this PC's server paired with it (server/address-pc.ts); the code stays in its input alone.
+ * window once this PC's server paired with it (apps/host/services/machines/address-pc.ts); the code stays in its input alone.
  */
 function AddressPcForm({ id, initial, onConnectMachine }: { id: string; initial: string; onConnectMachine: (machine: Machine) => void }) {
   const t = useT();
@@ -1077,7 +1078,7 @@ export const ACCOUNT_QR_HIDDEN_MS = 60_000;
 
 /**
  * Takes a QR code that is no longer shown out of use: the six-digit code it carried (`code`, when its offer came) is
- * ended on the PC, only if it is still the one pending, and the typed code bound to it goes with it (server/devices.ts
+ * ended on the PC, only if it is still the one pending, and the typed code bound to it goes with it (apps/host/services/access/devices.ts
  * `endPairing`). A code that was not pending any more (used up, or replaced by another window's) ends nothing: the
  * typed code showing on the PC then is not this QR code's.
  * Before the offer came there is nothing to end: this QR code makes no typed code, and the typed code the PC may hold
@@ -1643,7 +1644,7 @@ export function RelayRoute({ relay, readOnly, phone = false, pairHere = false, s
         <div className="connect-phone-self">
           <p className="settings-description">{t("Pairs this phone through the relay, so Ovis keeps working away from home.")}</p>
           {sameName !== null && <p className="settings-hint">{t("A device with this phone's name ({name}) is already paired through the relay.", { name: sameName })}</p>}
-          <div className="phone-actions"><button type="button" className="btn btn-primary" disabled={opening} onClick={pairThisPhone}>{t("Use the relay on this phone")}</button></div>
+          <div className="phone-actions"><button type="button" className="btn btn-primary" disabled={opening} onClick={() => void pairThisPhone()}>{t("Use the relay on this phone")}</button></div>
         </div>
       )}
       {error !== null && <p className="settings-hint relay-error" role="alert">{error}</p>}

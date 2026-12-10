@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "
 import qrcode from "qrcode-generator";
 import { act, type ReactNode } from "react";
 
-import { exportPublicKey, generateKeyPair } from "../../shared/relay-e2ee.ts";
-import { decodeOffer, encodeOffer } from "../../shared/relay-offer.ts";
-import type { PairedDevice, PortalStatus, RelayStatus, RemoteAccess, TailscaleAccess } from "../../shared/protocol.ts";
+import { exportPublicKey, generateKeyPair } from "../../packages/mux/relay-e2ee.ts";
+import { decodeOffer, encodeOffer } from "../../packages/mux/relay-offer.ts";
+import type { PairedDevice, PortalStatus, RelayStatus, RemoteAccess, TailscaleAccess } from "../../packages/protocol/protocol.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import type { PhonePlan } from "../lib/phone.ts";
 import { SettingsProvider } from "../lib/settings.ts";
@@ -12,7 +12,7 @@ import { indexedAccountStore } from "../lib/account/store.ts";
 import { pcAccountStatus, type PcAccountStatus } from "../lib/account/join.ts";
 import { fakeIndexedDB } from "../lib/indexedDB.fake.ts";
 import type { RelayState } from "../lib/useRelay.ts";
-import type { Machine } from "../../shared/machines.ts";
+import { MACHINE_ACTIONS, type Machine } from "../../packages/protocol/machines.ts";
 import type { AddPcPreset } from "../lib/actions.ts";
 import { PhonePanel } from "./PhonePanel.tsx";
 import { RelayPairing } from "./RelayPanel.tsx";
@@ -161,7 +161,7 @@ describe("Connect a phone on a phone", () => {
         const road = offerRoads.shift();
         if (road !== undefined) await road;
         offersAsked.push(own);
-        // one pending code, as the PC keeps it (server/devices.ts): the relay tab's QR code gets a code of its own, which
+        // one pending code, as the PC keeps it (apps/host/services/access/devices.ts): the relay tab's QR code gets a code of its own, which
         // no other offer carries, so an offer of either kind starts a code when the pending one is of the other kind
         if ((own === "1") !== pendingOwn) {
           pendingOwn = own === "1";
@@ -1076,14 +1076,14 @@ describe("Connect a phone on a phone", () => {
     addressRefusal = "address_pc_wrong_code";
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "123450 ");
     await submitAddress();
-    expect(addressAsked).toEqual([{ address: "https://desk.tail.ts.net:7317", code: "123450" }]);
+    expect(addressAsked).toEqual([{ address: "https://desk.tail.ts.net:7317", code: "123450", actions: [...MACHINE_ACTIONS] }]);
     expect(text(one('[role="alert"]'))).toBe("That code is wrong, spent or expired. Show a new code on that PC and type it.");
     expect(one<HTMLInputElement>('input[autocomplete="one-time-code"]').value).toBe("123450 ");
     expect(connected).toEqual([]);
     addressRefusal = null;
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "123456");
     await submitAddress();
-    expect(addressAsked.at(-1)).toEqual({ address: "https://desk.tail.ts.net:7317", code: "123456" });
+    expect(addressAsked.at(-1)).toEqual({ address: "https://desk.tail.ts.net:7317", code: "123456", actions: [...MACHINE_ACTIONS] });
     expect(connected.map((machine) => [machine.id, machine.kind])).toEqual([["desk", "address"]]);
     expect(one<HTMLInputElement>('input[autocomplete="one-time-code"]').value).toBe("");
     expect(added).toEqual([]);
@@ -1163,7 +1163,7 @@ describe("Connect a phone on a phone", () => {
     expect(one<HTMLInputElement>('input[autocomplete="one-time-code"]').value).toBe("");
     await page.type(one<HTMLInputElement>('input[autocomplete="one-time-code"]'), "012 345");
     await submit();
-    expect(addressAsked).toEqual([{ address: "https://other.tail.ts.net", code: "012345" }]);
+    expect(addressAsked).toEqual([{ address: "https://other.tail.ts.net", code: "012345", actions: [...MACHINE_ACTIONS] }]);
   });
 
   it("drops an answer for an address that was changed meanwhile, and words a malformed one", async () => {
@@ -1244,7 +1244,7 @@ describe("Connect a phone on a phone", () => {
   });
 
   it("says where the list can be seen when the server keeps it from this window, and still takes a typed address", async () => {
-    // the server's own words for the refusal (server/dispatch.ts)
+    // the server's own words for the refusal (apps/host/routes/dispatch.ts)
     const hint = "See the PCs this PC knows on this PC itself, or from a device paired with it directly.";
     const added: (AddPcPreset | undefined)[] = [];
     // an open LAN window: the one window that shows these tabs and is refused the list

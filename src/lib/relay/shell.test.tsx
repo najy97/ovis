@@ -10,14 +10,14 @@ import { openPage } from "../page.fixture.ts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SettingsProvider } from "../settings.ts";
 import { RelayShellCardContent } from "../../components/RelayShellScreens.tsx";
-import { KEY_APPROVAL_CAUSES } from "../../../shared/pair-fingerprint.ts";
+import { KEY_APPROVAL_CAUSES } from "../../../packages/protocol/pair-fingerprint.ts";
 
-import { exportPublicKey, generateKeyPair, openDaemonSecureChannel, type Transport as NoiseTransport } from "../../../shared/relay-e2ee.ts";
-import { RelaySession } from "../../../server/relay/session.ts";
-import { bounded, relayDevice, relayFixture } from "../../../server/relay/test-helpers.ts";
+import { exportPublicKey, generateKeyPair, openDaemonSecureChannel, type Transport as NoiseTransport } from "../../../packages/mux/relay-e2ee.ts";
+import { RelaySession } from "../../../apps/host/relay/session.ts";
+import { bounded, relayDevice, relayFixture } from "../../../apps/host/relay/test-helpers.ts";
 import { unitHerdrOnly } from "../../../scripts/test-herdr.ts";
-import { encodeOffer } from "../../../shared/relay-offer.ts";
-import { deriveServerId } from "../../../shared/relay-server-proof.ts";
+import { encodeOffer } from "../../../packages/mux/relay-offer.ts";
+import { deriveServerId } from "../../../packages/crypto/relay-server-proof.ts";
 import { RelayShell, type RelayShellProps } from "../../components/RelayShell.tsx";
 import { usePagePcWorking } from "../../components/PagePcs.tsx";
 import { shellAccountActions } from "../account/hostedSignIn.ts";
@@ -30,8 +30,8 @@ import { openRelayTransport, RelayTransport, type RelayTransportOptions } from "
 import { RelayAdmissionTimeoutError, RelayPcOfflineError, RelayUnreachableError } from "./channel.ts";
 import { readRemovals } from "./removedPcs.ts";
 import type { offerFromCode } from "./pairCode.ts";
-import { decodeFrame, FrameType, MuxProtocolError, RELAY_PROTOCOL } from "../../../shared/relay-mux.ts";
-import { GLOBAL_RELAY } from "../../../shared/relay-regions.ts";
+import { decodeFrame, FrameType, MuxProtocolError, RELAY_PROTOCOL } from "../../../packages/mux/relay-mux.ts";
+import { GLOBAL_RELAY } from "../../../packages/protocol/relay-regions.ts";
 import { RelayStub } from "./relayRace.fixture.ts";
 import { pcRow } from "./pcRow.ts";
 
@@ -125,6 +125,8 @@ export function createShellTestPage() {
       location: { href: "https://app.ovis.sh/", search: "", hash: "", origin: "https://app.ovis.sh", pathname: "/" },
       history: { state: { ovisRoute: { visited: true } }, replaceState(state: unknown) { Object.assign(this, { state }); } },
       matchMedia, innerWidth: 1440,
+      // a browser window's own timers, the page's (cleared at dispose): a sidebar tree's deadlines read them there
+      setTimeout: pageSetTimeout, clearTimeout: pageClearTimeout,
       addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events),
     } });
     Object.defineProperty(globalThis, "document", { configurable: true, value: {
@@ -2826,7 +2828,8 @@ describe("the hosted shell's front page", () => {
       open: async () => { throw new MuxProtocolError("auth_revoked", ""); },
     }));
     expect(last().state).toMatchObject({ kind: "failed", failure: "revoked" });
-    await last().onAskAgain?.();
+    last().onAskAgain?.();
+    await until(() => paths.length > 0, "the front page");
     expect(paths).toEqual(["/"]);
     // no resume ticket, and the tab's one launch is spent: the front page it goes to opens no PC
     expect(shellRoute().resume).toBeUndefined();
@@ -3090,8 +3093,8 @@ describe("the hosted shell's front page", () => {
       transport?.close();
       daemon?.onclose?.(1000, "");
       await opening;
-      pc.close();
-      restoreHerdr();
+      try { await pc.close(); }
+      finally { restoreHerdr(); }
     }
   });
 

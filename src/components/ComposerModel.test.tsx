@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { act } from "react";
 
-import type { PaneModelState } from "../../shared/pane-model.ts";
-import type { ConversationMetadata } from "../../shared/protocol.ts";
+import type { PaneModelState } from "../../packages/protocol/pane-model.ts";
+import type { ConversationMetadata } from "../../packages/protocol/protocol.ts";
 import * as api from "../lib/api.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
 import { SettingsProvider } from "../lib/settings.ts";
@@ -58,7 +58,7 @@ describe("the composer's model switch", () => {
     window.requestAnimationFrame = () => 0;
     window.cancelAnimationFrame = () => {};
     agent = {
-      via: "acp",
+      via: "codex",
       models: [{ id: "opus", label: "Opus 5.5" }, { id: "sonnet", label: "Sonnet 5" }],
       efforts: [{ id: "low", label: "low" }, { id: "high", label: "high" }],
       current: { model: "opus", effort: "high" },

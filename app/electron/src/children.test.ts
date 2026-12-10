@@ -4,9 +4,9 @@ import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { legacyName } from "../../../server/legacy-env.ts";
-import { readSaved } from "../../../shared/desktop-command-listener.ts";
-import { processStart, processStartSync, withoutInherited } from "../../../shared/desktop-process.ts";
+import { readSaved } from "../../../packages/protocol/desktop-command-listener.ts";
+import { processStart, processStartSync, runProcess, windowsProcessQuery, withoutInherited } from "../../../packages/protocol/desktop-process.ts";
+import { RENAMED } from "../../../apps/host/platform/legacy-env.ts";
 import { choosePort, compareVersions, coreEnv, endLeftover, installCore, layout, openLog, portFree, processCommand, serverEnv, startCore, startServer, stopServer, writeSaved } from "./children.ts";
 
 const dirs: string[] = [];
@@ -29,6 +29,15 @@ function fakeServer(script: string): ReturnType<typeof layout> {
   chmodSync(join(root, "server", "ovis-server"), 0o755);
   return layout(root);
 }
+
+it("uses the staged server folder as the binary working directory", () => {
+  const resources = tempDir();
+  for (const platform of ["linux", "win32"] as const) {
+    const actual = layout(resources, platform);
+    expect(actual.server).toBe(join(resources, "server"));
+    expect(actual.serverBinary).toBe(join(actual.server, platform === "win32" ? "ovis-server.exe" : "ovis-server"));
+  }
+});
 
 describe("environments", () => {
   it("gives hc the app's own session unless one is named", () => {
@@ -99,24 +108,21 @@ describe("environments", () => {
     for (const name of ["HERDR_PLUGIN_ROOT", "OVIS_MANAGED", "HERDR_SOCKET", "OVIS_TOKEN"]) expect(env).not.toHaveProperty(name);
   });
 
-  it("passes the built-in browser's endpoint file only when the app names one, never one it was started with", async () => {
-    const inherited = { OVIS_BROWSER_CDP: "/elsewhere/cdp.json" };
-    expect(await serverEnv(inherited, { hc: "/hc", stateDir: "/s", port: 1 })).not.toHaveProperty("OVIS_BROWSER_CDP");
-    expect(await serverEnv(inherited, { hc: "/hc", stateDir: "/s", port: 1, browserDoor: "/app/cdp.json" })).toHaveProperty("OVIS_BROWSER_CDP", "/app/cdp.json");
-    expect(await serverEnv(inherited, { hc: "/hc", stateDir: "/s", port: 1, commandDir: "/app/cli" })).toHaveProperty("OVIS_TERMINAL_COMMAND_DIR", "/app/cli");
+  it("passes the terminal command folder when the app names one", async () => {
+    expect(await serverEnv({}, { hc: "/hc", stateDir: "/s", port: 1, commandDir: "/app/cli" })).toHaveProperty("OVIS_TERMINAL_COMMAND_DIR", "/app/cli");
+  });
+
+  it("drops a token set under its name from before the rename, which the server would take back", async () => {
+    const old = (name: string) => Object.keys(RENAMED).find((legacy) => RENAMED[legacy] === name)!;
+    const env = await serverEnv({ [old("OVIS_TOKEN")]: "t", [old("OVIS_TELEMETRY")]: "0" }, { hc: "/hc", stateDir: "/s", port: 1 });
+    expect(env).not.toHaveProperty(old("OVIS_TOKEN"));
+    expect(env).toHaveProperty(old("OVIS_TELEMETRY"), "0");
   });
 
   it("passes the own window's secret only when the app made one, never one it was started with", async () => {
     const inherited = { OVIS_WINDOW_SECRET: "from-elsewhere" };
     expect(await serverEnv(inherited, { hc: "/hc", stateDir: "/s", port: 1 })).not.toHaveProperty("OVIS_WINDOW_SECRET");
     expect(await serverEnv(inherited, { hc: "/hc", stateDir: "/s", port: 1, windowSecret: "this-launch" })).toHaveProperty("OVIS_WINDOW_SECRET", "this-launch");
-  });
-
-  it("drops a token set under its name from before the rename, which the server would take back", async () => {
-    const old = legacyName("OVIS_TOKEN")!;
-    const env = await serverEnv({ [old]: "t", [legacyName("OVIS_TELEMETRY")!]: "0" }, { hc: "/hc", stateDir: "/s", port: 1 });
-    expect(env).not.toHaveProperty(old);
-    expect(env).toHaveProperty(legacyName("OVIS_TELEMETRY")!, "0");
   });
 });
 
@@ -382,23 +388,48 @@ describe("endLeftover", () => {
     log.end();
   });
 
-  it.skipIf(!posix)("ends the server an app from before the binary left: its Bun on the server's source", async () => {
+  for (const source of ["server/index.ts", "apps/host/index.ts"]) it.skipIf(!posix)(`ends this app's leftover Bun serving ${source}`, async () => {
     const programs = fakeServer(`process.on("SIGTERM", () => process.exit(0)); console.log("Ovis listening on http://127.0.0.1:1"); setInterval(() => {}, 1000);`);
     const log = openLog(join(tempDir(), "ovis.log"));
     const server = await startServer(programs, process.env, log, 20_000);
     const pid = server.child.pid!;
-    const ours = { command: async () => `${programs.bun} ${programs.server}/server/index.ts`, started: async () => "then" };
-    expect(await endLeftover({ pid, bun: programs.bun, started: "then" }, { ...ours, command: async () => `/other/bun ${programs.server}/server/index.ts` })).toBe(false);
-    expect(await endLeftover({ pid, bun: programs.bun, started: "then" }, ours)).toBe(true);
-    expect(await server.exited).toBe(0);
-    log.end();
+    const ours = { command: async () => `${programs.bun} ${programs.server}/${source}`, started: async () => "then" };
+    try {
+      expect(await endLeftover({ pid, bun: programs.bun, started: "then" }, { ...ours, command: async () => `/other/bun ${programs.server}/${source}` })).toBe(false);
+      expect(await endLeftover({ pid, bun: programs.bun, started: "then" }, ours)).toBe(true);
+      expect(await server.exited).toBe(0);
+    } finally { await stopServer(server); log.end(); }
   });
+
+  /**
+   * A Windows lookup is PowerShell running a CIM query, and gives null when it is not done in 15 s. A null that was
+   * not meant says how long the lookup took and which of these tests' lookups it was (the first can meet a cold PowerShell or CIM), and then
+   * how long PowerShell alone takes to start and the same query takes on its own: a slow PowerShell or a stalled CIM.
+   */
+  let cimLookups = 0;
+  const lookedUp = async (what: string, pid: number, field: "command" | "started", lookup: () => Promise<string | null>): Promise<string | null> => {
+    cimLookups += 1;
+    const nth = cimLookups;
+    const began = performance.now();
+    const value = await lookup();
+    if (value !== null || process.platform !== "win32") return value;
+    const took = Math.round(performance.now() - began);
+    const timed = async (command: string, args: string[]) => {
+      const start = performance.now();
+      // 10 s each, so both still report inside the test's 90 s after a lookup that ran into its 15 s
+      const { code, output } = await runProcess(command, args, process.env, null, 10_000);
+      return `exit ${code} after ${Math.round(performance.now() - start)} ms${output.trim() ? `: ${JSON.stringify(output.trim().slice(0, 200))}` : ""}`;
+    };
+    const powershell = await timed("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "1"]);
+    const cim = await timed(...windowsProcessQuery(pid, field));
+    throw new Error(`${what} gave null after ${took} ms (lookup ${nth} of these tests${nth === 1 ? ", the first: PowerShell or CIM may have been cold" : ""}); then PowerShell alone: ${powershell}; the same query again: ${cim}`);
+  };
 
   it("reads a live process's start time and command, and nothing for one that is gone", async () => {
     // ps's `Wed Nov  4 08:00:00 2026`, or CIM's UTC `2026-11-04T08:00:00.1234560Z` on Windows
-    expect(await processStart(process.pid)).toMatch(process.platform === "win32" ? /^\d{4}-\d\d-\d\dT.*Z$/ : /\d{4}$/);
-    expect(processStartSync(process.pid)).toBe(await processStart(process.pid));
-    expect(await processCommand(process.pid)).toContain("bun");
+    expect(await lookedUp("the start time", process.pid, "started", () => processStart(process.pid))).toMatch(process.platform === "win32" ? /^\d{4}-\d\d-\d\dT.*Z$/ : /\d{4}$/);
+    expect(processStartSync(process.pid)).toBe(await lookedUp("the start time again", process.pid, "started", () => processStart(process.pid)));
+    expect(await lookedUp("the command line", process.pid, "command", () => processCommand(process.pid))).toContain("bun");
     const gone = Bun.spawn(process.platform === "win32" ? ["cmd.exe", "/c", "exit"] : ["true"]);
     await gone.exited;
     expect(await processStart(gone.pid)).toBeNull();
@@ -412,7 +443,7 @@ describe("endLeftover", () => {
     copyFileSync(join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "ping.exe"), exe);
     const child = Bun.spawn([exe, "-n", "60", "127.0.0.1"], { stdout: "ignore", stderr: "ignore" });
     try {
-      expect(await processCommand(child.pid)).toContain(dir);
+      expect(await lookedUp("the non-ASCII command line", child.pid, "command", () => processCommand(child.pid))).toContain(dir);
     } finally {
       child.kill();
       await child.exited;

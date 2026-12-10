@@ -8,7 +8,7 @@
  * hyphen and the workspace's name as a short slug: readable, and a check, since herdr's ids are
  * short counters a new session can hand out again.
  */
-import type { SessionSnapshot } from "../../shared/protocol.ts";
+import type { SessionSnapshot } from "../../packages/protocol/protocol.ts";
 
 export type LinkView = "chat" | "terminal";
 
@@ -50,8 +50,8 @@ export function slugOf(label: string | null | undefined): string {
   return (end > SLUG_MAX / 2 ? cut.slice(0, end) : words.slice(0, SLUG_MAX)).replace(/-+$/, "");
 }
 
-const MOVED_SETTINGS: Readonly<Record<string, string>> = { integrations: "agents", voice: "chat", remote: "environments", devices: "environments" };
-const MOVED_SECTIONS: Readonly<Record<string, string>> = { voice: "voice", remote: "remote" };
+const MOVED_SETTINGS: Readonly<Record<string, string>> = { integrations: "agents", voice: "chat", remote: "environments", devices: "environments", browser: "chat" };
+const MOVED_SECTIONS: Readonly<Record<string, string>> = { voice: "voice", remote: "remote", browser: "file-viewer" };
 
 export function currentSettingsPage(page: string): string;
 export function currentSettingsPage(page: string | null): string | null;
@@ -95,7 +95,7 @@ export function readLink(search: string): AppLink {
   };
 }
 
-/** The names Windows serves WSL's own files under: this PC, no other host (server/windows-share.ts) */
+/** The names Windows serves WSL's own files under: this PC, no other host (apps/host/platform/windows-share.ts) */
 const WSL_HOSTS = new Set(["wsl$", "wsl.localhost"]);
 
 function readCreate(query: URLSearchParams): CreateDraft | null {

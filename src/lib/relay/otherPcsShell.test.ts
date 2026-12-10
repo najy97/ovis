@@ -2,13 +2,13 @@ import { seedOpenCaches } from "./openCaches.fixture.ts";
 import { newKey } from "../account/store.ts";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { act, createElement, useEffect } from "react";
-import type { Machine } from "../../../shared/machines.ts";
+import type { Machine } from "../../../packages/protocol/machines.ts";
 import type { MyPc } from "../account/myPcs.ts";
 import type { SignInKey } from "../account/store.ts";
 import { fakeIndexedDB } from "../indexedDB.fake.ts";
 import { openPage } from "../page.fixture.ts";
-import { AccountOpenUnsupportedError } from "../../../shared/relay-channel.ts";
-import { MuxProtocolError } from "../../../shared/relay-mux.ts";
+import { AccountOpenUnsupportedError } from "../../../packages/mux/relay-channel.ts";
+import { MuxProtocolError } from "../../../packages/mux/relay-mux.ts";
 import { readRemovals } from "./removedPcs.ts";
 import { indexedDeviceStore, type RelayDevice } from "./device.ts";
 import { useRosterState } from "../useMachineRoster.ts";
@@ -39,11 +39,41 @@ describe("the account's PCs the sidebar lists (shellOtherPcs, pcOpenability)", (
   };
 
   it("opens a row by the account key when the account's read answered", async () => {
-    expect(await listed(null)).toEqual([{ server_id: row.server_id, name: "Desk", relay: "wss://relay.example", server_public_key: "server-key", open: true, off: false }]);
+    expect(await listed(null)).toEqual([{ server_id: row.server_id, name: "Desk", relay: "wss://relay.example", server_public_key: "server-key", open: true, off: false, lastSeenAt: row.last_seen_at }]);
   });
 
-  it("opens none by the account key from the rows a failed read kept, and says why", async () => {
+  it("keeps the verified route but not the last seen fact when the account read fails", async () => {
     expect(await listed("The account service could not be reached.")).toEqual([{ server_id: row.server_id, name: "Desk", relay: "wss://relay.example", server_public_key: "server-key", open: true, off: false }]);
+  });
+
+  it("drops hosted account links and trees on sign-out without waiting for a directory read", async () => {
+    const before = signedIn(null);
+    const pending = Promise.withResolvers<void>();
+    let signedInNow = true;
+    const account: ShellAccount = {
+      get state(): ShellAccount["state"] { return signedInNow ? before.state : { kind: "signed-out", error: null }; },
+      get signedInAs() { return signedInNow ? before.signedInAs : undefined; },
+      get openKey() { return signedInNow ? before.openKey : null; },
+      reread: () => signedInNow ? Promise.resolve() : pending.promise,
+    };
+    const pcs = shellOtherPcs({ label: "test", account });
+    const codeId = "b".repeat(32);
+    const code = { server_id: codeId, name: "Code PC", relay: "wss://relay.example" };
+    try {
+      await pcs.readAccount();
+      pcs.setCandidates([code, ...pcs.accountPcs()]);
+      expect(pcs.rows().map((pc) => pc.id)).toEqual([otherPcId(codeId), otherPcId(row.server_id)]);
+
+      signedInNow = false;
+      const reread = pcs.readAccount();
+      try {
+        expect({ links: pcs.accountPcs().map((pc) => pc.server_id), trees: pcs.rows().map((pc) => pc.id) })
+          .toEqual({ links: [], trees: [otherPcId(codeId)] });
+      } finally {
+        pending.resolve();
+        await reread;
+      }
+    } finally { pcs.dispose(); }
   });
 
   // change 8: the account key first for the account's PCs; a finished pairing here is the fallback for a PC that does not take it

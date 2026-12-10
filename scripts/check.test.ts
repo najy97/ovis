@@ -595,7 +595,7 @@ describe("slots", () => {
         }
       });
       await Promise.all(ready);
-      for (const child of children) child.stdin.write("GO");
+      await Promise.all(children.map(async (child) => { await child.stdin.write("GO"); }));
       const outcomes = await Promise.all(readers.map(async (reader, index) => {
         while (!/RESULT .*\n/.test(output[index] ?? "")) {
           const { value, done } = await within(reader.read(), 5_000, `cross-base contender ${index} gave no result in round ${round}`);
@@ -605,7 +605,7 @@ describe("slots", () => {
         const result = /RESULT (.*)/.exec(output[index] ?? "")?.[1];
         return result?.startsWith("held ") ? "held" : result;
       }));
-      for (const child of children) { child.stdin.write("RELEASE"); child.stdin.end(); }
+      await Promise.all(children.map(async (child) => { await child.stdin.write("RELEASE"); await child.stdin.end(); }));
       await Promise.all(children.map(async (child) => {
         const stderr = await new Response(child.stderr).text();
         expect(await within(child.exited, 5_000, `cross-base contender timed out in round ${round}`), stderr).toBe(0);
@@ -1917,6 +1917,7 @@ describe("check CLI", () => {
         "generate:types": noOp,
         "generate:themes": noOp,
         typecheck: noOp,
+        lint: noOp,
         build: fixtureBuild,
         "test:unit": noOp,
       },
@@ -1962,6 +1963,7 @@ describe("check CLI", () => {
         "generate:types": noOp,
         "generate:themes": noOp,
         typecheck: noOp,
+        lint: noOp,
         build: fixtureBuild,
         "test:unit": "git init -q nested && node -e \"require('node:fs').writeFileSync('nested/source.txt','fixture')\"",
       },
@@ -1991,7 +1993,7 @@ describe("check CLI", () => {
     rmSync(join(cwd, "dist"), { recursive: true });
     writeFileSync(join(cwd, "package.json"), JSON.stringify({
       name: "check-cli-fixture",
-      scripts: { "generate:types": noOp, "generate:themes": noOp, typecheck: noOp, build: noOp, "test:unit": noOp },
+      scripts: { "generate:types": noOp, "generate:themes": noOp, typecheck: noOp, lint: noOp, build: noOp, "test:unit": noOp },
     }));
     const missingBuild = runCheck();
     expect(missingBuild.status).toBe(1);
@@ -2015,6 +2017,7 @@ describe("check CLI", () => {
         "generate:types": 'node -e "require(\'node:fs\').writeFileSync(\'ran\',\'\')" --',
         "generate:themes": noOp,
         typecheck: noOp,
+        lint: noOp,
         build: 'node -e "const fs=require(\'node:fs\');fs.mkdirSync(\'dist\',{recursive:true});fs.writeFileSync(\'dist/index.html\',\'fixture\')"',
         "test:unit": noOp,
       },
@@ -2056,6 +2059,7 @@ describe("check CLI", () => {
         "generate:types": noOp,
         "generate:themes": noOp,
         typecheck: noOp,
+        lint: noOp,
         build: 'node -e "const fs=require(\'node:fs\');fs.mkdirSync(\'dist\',{recursive:true});fs.writeFileSync(\'dist/index.html\',\'fixture\')"',
         "test:unit": 'node -e "require(\'node:fs\').writeFileSync(\'tracked.txt\',\'after\')"',
       },

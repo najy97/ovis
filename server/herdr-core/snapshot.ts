@@ -1,14 +1,12 @@
-import type { AgentInfo, AgentSessionInfo, AgentStatus, PaneInfo, PaneLayoutSnapshot, PaneProcessInfo, SessionSnapshot, TabInfo, WorkspaceInfo } from "../../shared/herdr-api.generated.ts";
-import { HC_OTHER_WORKSPACE_ID } from "../../shared/machines.ts";
-import { planSummary } from "../../shared/plans.ts";
-import type { AcpHold, CoreStatusTime, HerdrPane } from "../../shared/protocol.ts";
+import type { AgentInfo, AgentSessionInfo, AgentStatus, PaneInfo, PaneLayoutSnapshot, PaneProcessInfo, SessionSnapshot, TabInfo, WorkspaceInfo } from "../../packages/protocol/herdr-api.generated.ts";
+import { HC_OTHER_WORKSPACE_ID } from "../../packages/protocol/machines.ts";
+import type { CoreStatusTime, HerdrPane } from "../../packages/protocol/protocol.ts";
 import type { Foreground, Status, Terminal } from "./hc-api.generated.ts";
 import { clampRatio, type Grouping, type LayoutNode, LAYOUT_AREA, parseOvisLayout, place, reconcile, sideBySide } from "./layout-doc.ts";
 import { worktreeOfLabels } from "./worktrees.ts";
 import { paneAgent, type ProgramPlatform, reportedAgent, reportedStatus } from "../agent-identity.ts";
-import { AGENT_CATALOG, catalogPlatform, type CatalogPlatform } from "../../shared/agent-catalog.ts";
-import type { JobProcess } from "../foreground-job.ts";
-import { shownStatusOfWord } from "../../shared/attention.ts";
+import { AGENT_CATALOG, catalogPlatform, type CatalogPlatform } from "../../packages/protocol/agent-catalog.ts";
+import { shownStatusOfWord } from "../../packages/protocol/attention.ts";
 
 /**
  * hc has no workspaces, tabs or panes. The Herdr desktop app keeps its own (spaces, tabs and split
@@ -29,7 +27,7 @@ export const TAB_LABEL = "herdr.tab";
 export const WORKSPACE_NAME_LABEL = "ovis.workspace";
 export const TAB_NAME_LABEL = "ovis.tab";
 export const PANE_NAME_LABEL = "ovis.pane";
-export { SEEN_LABEL, seenTurnOf } from "../../shared/attention.ts";
+export { SEEN_LABEL, seenTurnOf } from "../../packages/protocol/attention.ts";
 
 /**
  * One OSC 7501 report (hc's `Status`): the program's own words. `kind` (permission, question, auth)
@@ -42,7 +40,7 @@ export type HcForeground = Pick<Foreground, "pid" | "name"> & Partial<Pick<Foreg
 /** hc's `parent` is the terminal that started it (`t3`), set once at its start. */
 export type HcTerminal = Pick<Terminal, "address" | "cols" | "rows" | "cwd" | "state"> &
   Partial<Pick<Terminal, "argv" | "pid" | "name" | "title" | "labels" | "turn" | "parent" | "records">> &
-  { acp?: { agent: string | null; status: AgentStatus; plan: import("../../shared/plans.ts").PlanStep[] | null; hold?: AcpHold }; status?: HcStatus | null; status_ms?: unknown; foreground?: HcForeground | null };
+  { status?: HcStatus | null; status_ms?: unknown; foreground?: HcForeground | null };
 
 /**
  * A terminal on another machine the core reaches (`hc machine add vps`): hc lists and reports it
@@ -83,7 +81,7 @@ export function coreStatusTime(status: HcStatus | null | undefined, ms: unknown)
   return state !== "unknown" && typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0 ? { state, status_ms: ms } : undefined;
 }
 
-/** The status a terminal shows (shared/attention.ts `shownStatusOfWord`), from its program's report. */
+/** The status a terminal shows (packages/protocol/attention.ts `shownStatusOfWord`), from its program's report. */
 export function shownStatusOf(status: HcStatus | null | undefined, turn: number | undefined, labels: Readonly<Record<string, string>> | undefined, firstTurn?: number): AgentStatus {
   const word = agentStatusOf(status);
   return shownStatusOfWord(word, turn, labels, firstTurn);
@@ -397,25 +395,21 @@ export function reportedFacts(status: HcStatus | null | undefined): Pick<HerdrPa
 
 function paneOf(terminal: HcTerminal, workspaceId: string, tabId: string, shown: ReadonlySet<string>, host: CoreHost, firstTurn?: FirstTurn, sessionOf?: SessionOf): HerdrPane {
   const cwd = terminal.foreground?.cwd ?? terminal.cwd;
-  const session = terminal.acp ? null : sessionOf?.(terminal) ?? null;
-  const plan = planSummary(terminal.acp?.plan ?? null);
-  const time = terminal.acp ? undefined : coreStatusTime(terminal.status, terminal.status_ms);
+  const session = sessionOf?.(terminal) ?? null;
+  const time = coreStatusTime(terminal.status, terminal.status_ms);
   return {
     ...(time ? { core_status_time: time } : {}),
     ...(session ? { agent_session: session } : {}),
-    ...(terminal.acp ? { acp_child: true as const } : {}),
-    ...(terminal.acp?.hold ? { acp_hold: terminal.acp.hold } : {}),
     ...(terminal.parent && terminal.parent !== terminal.address && shown.has(terminal.parent) ? { parent_pane_id: terminal.parent } : {}),
     ...(terminal.labels?.[SPACE_LABEL] === workspaceId && terminal.labels?.[TAB_LABEL] === tabId ? {} : { own_tab: true as const }),
-    ...(terminal.acp ? (terminal.acp.status === "blocked" ? { agent_kind: "permission" } : {}) : reportedFacts(terminal.status)),
-    ...(plan ? { plan } : {}),
+    ...reportedFacts(terminal.status),
     pane_id: terminal.address,
     terminal_id: terminal.address,
     grid: { cols: terminal.cols, rows: terminal.rows },
     workspace_id: workspaceId,
     tab_id: tabId,
-    agent: terminal.acp ? terminal.acp.agent : agentOf(terminal, host),
-    agent_status: terminal.acp?.status ?? shownStatusOf(terminal.status, terminal.turn, terminal.labels, firstTurn?.(terminal)),
+    agent: agentOf(terminal, host),
+    agent_status: shownStatusOf(terminal.status, terminal.turn, terminal.labels, firstTurn?.(terminal)),
     cwd,
     foreground_cwd: cwd,
     title: terminal.title ?? null,
@@ -558,7 +552,7 @@ export function runsCommandString(foreground: HcForeground | null | undefined): 
  * processes below the one in front, in its job (foreground-job.ts), named after it as herdr names
  * every process of the job; the adapter reads them only for a shell running a command string.
  */
-export function processInfoOf(terminal: HcTerminal, job: readonly JobProcess[] | null = null): PaneProcessInfo {
+export function processInfoOf(terminal: HcTerminal, job: readonly { pid: number; name: string; argv: string[] }[] | null = null): PaneProcessInfo {
   const foreground = terminal.foreground;
   return {
     pane_id: terminal.address,

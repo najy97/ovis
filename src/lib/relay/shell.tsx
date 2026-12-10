@@ -1,17 +1,17 @@
 // allow: SIZE_OK - One state-machine closure shares attempt ownership across connection, cancellation and admission handlers.
 import { createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { encodeOffer, type RelayOffer } from "../../../shared/relay-offer.ts";
-import { AccountOpenUnsupportedError, RelayPcOfflineError, RelayUnreachableError } from "../../../shared/relay-channel.ts";
-import { hintedRelays } from "../../../shared/relay-regions.ts";
-import { MuxProtocolError, type PairApprover } from "../../../shared/relay-mux.ts";
+import { encodeOffer, type RelayOffer } from "../../../packages/mux/relay-offer.ts";
+import { AccountOpenUnsupportedError, RelayPcOfflineError, RelayUnreachableError } from "../../../packages/mux/relay-channel.ts";
+import { hintedRelays } from "../../../packages/protocol/relay-regions.ts";
+import { MuxProtocolError, type PairApprover } from "../../../packages/mux/relay-mux.ts";
 import { RelayShell } from "../../components/RelayShell.tsx";
 import { accountDevice, withAccountDevice } from "../account/accountDevice.ts";
 import { nextOpenStep, openRefusalOf } from "../account/openPc.ts";
 import { directoryProbeTargets, matchesDirectoryTarget, newPcs, type MyPc } from "../account/myPcs.ts";
 import { noteSession, SEEN_PCS_MAX } from "../account/seenPcs.ts";
 import { keepFinding, keptAbsence, keptOpenFailure } from "./keptPcFacts.ts";
-import { importPublicKey } from "../../../shared/relay-e2ee.ts";
+import { importPublicKey } from "../../../packages/mux/relay-e2ee.ts";
 import { sameSignIn, SignedOutError } from "../account/service.ts";
 import { indexedAccountStore, type AccountProvider, type AccountSession, type PendingPairing, type SignInKey } from "../account/store.ts";
 import { SIGN_IN_MS, signInReturn } from "../account/signin.ts";
@@ -29,8 +29,8 @@ import { enrollmentOf, indexedDeviceStore, indexedPendingPush, ServerIdentityCha
 import { holdWaitMs } from "./joinHold.ts";
 import { clearPcRemoved, markPcRemoved, pcRemoval, readRemovals } from "./removedPcs.ts";
 import { signInEntry, failureOf, forgedOffer, forgetsDevice, iosBrowserTab, keyMismatch, offerOf, pairsAgainWithoutKey, shellEntry, oldDashboardHash, markRemovedPc, offerDigest, openWayOf } from "./shellState.ts";
-import { LOCAL_MACHINE } from "../../../shared/machines.ts";
-import type { TelemetryOpenWay } from "../../../shared/telemetry.ts";
+import { LOCAL_MACHINE } from "../../../packages/protocol/machines.ts";
+import type { TelemetryOpenWay } from "../../../packages/protocol/telemetry.ts";
 import { usageCounters } from "../usageCounters.ts";
 import type { AccountView, Attempt, RelayShellMount, RelayShellState, SheetJoin } from "./shellState.ts";
 import { openRelayTransport, type RelayTransport } from "./transport.ts";
@@ -40,7 +40,6 @@ import { refreshAccountPeers } from "./removalRefresh.ts";
 import { offerFromCode, shellRelayOf, TypedCodeError } from "./pairCode.ts";
 import { ADMISSION_WAIT_MS, ConsentChangedError, createAccountController } from "./accountController.ts";
 import { pairingSubject, endPairingSubject, withPairingConsent, prepareHandoff, takeHandoff, type PairingHandoff } from "./pairingHandoff.ts";
-import { importAdmissions, migratePageRestriction } from "./legacyOpenPolicy.ts";
 import { PC_LIST_URL, firstTabVisit, markTabVisited, issueLaunch, takeLaunch, goToShell, reloadOnForeignTraversal, setShellRoute, shellRoute } from "./shellRoute.ts";
 import { keepShellAccount } from "../account/hostedSignIn.ts";
 import { AccountPcError } from "../account/join.ts";
@@ -157,7 +156,6 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
   const launchedPc = claimed ? incoming.launchedPc : undefined;
   let lastPc: string | null = null;
   const lastRead = decisions.get("last_pc").then((id) => { lastPc ??= id ?? null; }, () => undefined);
-  const admissionsRead = importAdmissions(decisions).then(() => true, () => false);
   const kept = mount.kept ?? null;
   await loadObservedVersions(store);
   const open = mount.open ?? openRelayTransport;
@@ -169,7 +167,6 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
   const label = mount.label ?? thisDeviceLabel();
   let entry = shellEntry(mount.entryUrl);
   if (commanded && !claimed && entry.serverId !== null && entry.serverId === incoming.launchedPc && entry.offer === null) { replace("/"); return; }
-  if (entry.serverId !== null) await migratePageRestriction(decisions, entry.serverId);
   // bumped by every link this page takes after it loaded, and by Cancel or Back: a step of the page's own load that
   // waited meanwhile is stale and does nothing
   let entries = 0;
@@ -378,9 +375,9 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
       const [devices, stored] = await Promise.all([store.list(), account.stored()]);
       const view = account.state, signedIn = account.signedInAs, key = account.openKey;
       if (stored?.account !== owner || signedIn?.account !== owner || !sameSignIn(stored, signedIn) || view?.kind !== "signed-in" || !view.pcs) return;
-      // The page PC and its own roster are notified by refreshConnectedPcs. Its sidebar owns
-      // its other connections; on that page never start a competing open outside the sidebar.
-      const targets = entry.serverId === null ? candidates(devices) : [];
+      // Both surfaces use the launch candidates. Below, reuse sidebar sessions when present
+      // and leave the page PC to refreshConnectedPcs.
+      const targets = candidates(devices);
       // A hint may wait for the next mailbox pull. Unlike a launch, it need not probe a
       // PC the directory marks off: even a local clock ahead of the service can cause that mark.
       const hintTarget = (item: LaunchTarget): boolean => {
@@ -511,6 +508,8 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
   let launchOfflineSaved: readonly RelayDevice[] = [];
   let ownOffline: { readonly id: string; readonly finding: PcFinding } | null = null;
   const sweep = createPcSweep(store, { active: frontUp, redraw: () => { if (shown?.kind === "list") syncRelayHints(shown.devices); if (shown) show(shown); } }, { ...(mount.checkPc ? { probe: mount.checkPc } : {}), ...(directSocket ? { directSocket: (url: string) => directSocket(url, false) } : {}), extraTargets: accountProbeTargets, extraOwner: () => account.signedInAs?.account ?? null, deferOnVisible: () => account.state?.kind === "signed-in" });
+  // one function for every render: RelayShell checks the PCs again whenever it changes
+  const checkPcs = (): void => { void sweep.check(); };
   const toFront = (): void => {
     entries++;
     if (shown?.kind === "ready") {
@@ -549,10 +548,10 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
     }
     shell ??= (mount.createRoot ?? createRoot)(mount.container);
     shell.render(createElement(StrictMode, null, createElement(SettingsProvider, null, createElement(RelayShell, {
-      state: displayed, scoped, iosTab, wiped, addEntry: !scoped && entryHash === "#add", pcStatus, onCheckPcs: sweep.check, onFindPc: () => void findPc(), onPair: confirmed, onRetry: retry, onCancel: cancel, onBack: toFront, onForget: forget, onForgetSaved: forgetSaved,
+      state: displayed, scoped, iosTab, wiped, addEntry: !scoped && entryHash === "#add", pcStatus, onCheckPcs: checkPcs, onFindPc: () => void findPc(), onPair: confirmed, onRetry: retry, onCancel: cancel, onBack: toFront, onForget: forget, onForgetSaved: forgetSaved,
       onCheckPc: (id: string, reopen = keptOpenFailure(id) !== undefined) => void (reopen ? findPc(id) : sweep.checkOne(id, "front", { devices: state.kind === "list" ? state.devices : [] })), onUpdate: updates.update, onMatch: match, onCodeStart: codeStart, onCodeSubmit: codeSubmit, onCodeMatch: codeMatch, onOpenPc: openPc,
       sheetJoin, launchJoin: entry.serverId !== null && launchJoinFor(entry.serverId), onWaitAgain: () => void waitAgain(),
-      signedIn: account.state?.kind === "signed-in", onAskAgain: askAgain,
+      signedIn: account.state?.kind === "signed-in", onAskAgain: () => void askAgain(),
       ...(account.enabled ? { onSignIn: signInFirst ? signInToPair : unpaired !== null ? signInForPc : account.signIn,
         onSignInAgain: (provider: AccountProvider) => account.signInAgain(provider, entry.serverId ?? undefined),
         accountProviders: offered ?? account.providers, onRefreshAccount: () => account.refreshNow() } : {}),
@@ -1061,8 +1060,6 @@ export async function mountRelayShell(mount: RelayShellMount): Promise<void> {
     let seen = false;
     if (bareRefusal && attempt.accountOpen !== undefined) {
       try {
-        if (!await admissionsRead) throw new Error("Admission history is unavailable");
-        await importAdmissions(decisions, attempt.accountOpen.account);
         seen = (await decisions.get("admitted_pcs"))?.[attempt.accountOpen.account]?.includes(endpointOf(attempt.offer)) === true;
       } catch {
         if (last === attempt) show({ kind: "failed", failure: "account-unreachable", name: attempt.offer.name ?? null, detail: null, server_id: attempt.offer.server_id }, attempt);

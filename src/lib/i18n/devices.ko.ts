@@ -3,15 +3,12 @@
  * components/DevicesPanel.tsx, components/ConnectPhoneDialog.tsx, components/RelaySignIn.tsx, components/PhonePanel.tsx, components/PortalPanel.tsx,
  * components/PortalAuth.tsx, components/PortalInvite.tsx, components/RelayPanel.tsx,
  * components/PushTestControls.tsx, components/AccessGate.tsx, components/LanExposureNotice.tsx,
- * components/InstallHint.tsx, components/DesktopAppHint.tsx, lib/install.ts, lib/installHint.ts, lib/portalAuth.ts, and shared/portal.ts (PORTAL_AUTH_PROBLEMS).
+ * components/InstallHint.tsx, components/DesktopAppHint.tsx, lib/install.ts, lib/installHint.ts, lib/portalAuth.ts, and packages/protocol/portal.ts (PORTAL_AUTH_PROBLEMS).
  * Register and fixed terms follow ../i18n.ko.ts; a key another feature also uses goes there.
  */
 export const DEVICES_KO: Record<string, string> = {
   "Sign-in removed. Check this device's pairings on your PCs.": "로그인을 종료했습니다. 각 PC에서 이 기기의 페어링을 확인하세요.",
   "My devices": "내 기기",
-  "Device {number}": "기기 {number}",
-  "Last used {date}": "마지막 사용 {date}",
-  "Last use unknown": "마지막 사용 기록 없음",
   "No registered devices.": "등록된 기기가 없습니다.",
   "This signs the device out. Pairings outside the account stay.": "이 기기에서 로그아웃합니다. 계정 밖에서 직접 연결한 PC는 그대로입니다.",
   "To remove an older device, sign in again on this device.": "먼저 등록한 기기를 빼려면 이 기기에서 다시 로그인하세요.",
@@ -341,4 +338,6 @@ export const DEVICES_KO: Record<string, string> = {
   "The Tailscale devices could not be kept out. Try again.": "Tailscale 기기를 막지 못했어요. 다시 시도하세요.",
   "Nothing was revoked. Try again.": "아무것도 폐기되지 않았습니다. 다시 시도하세요.",
   "Remove them on that PC, or from a device that was added to that PC before them.": "그 PC에서 빼거나, 그 기기들보다 먼저 그 PC에 추가된 기기에서 빼세요.",
+  "Choose…": "고르기…",
+  "Stop": "중지",
 };

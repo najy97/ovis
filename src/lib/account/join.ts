@@ -2,9 +2,9 @@
  * Every call goes through the PC's own session (`fetch` is that PC's transport), so the PC sees which of
  * its devices is asking.
  */
-import { ACCOUNT_ENROLL_MAX, AccountRecordError, isAccountKeyEncoding, newRecordId, readAccountRecord, signAccountRecord } from "../../../shared/account-records.ts";
-import type { AddRecord, LinkRecord, RemoveRecord } from "../../../shared/account-records.ts";
-import { isSignInMethod, type SignInMethod } from "../../../shared/account-devices-api.ts";
+import { ACCOUNT_ENROLL_MAX, AccountRecordError, isAccountKeyEncoding, newRecordId, readAccountRecord, signAccountRecord } from "../../../packages/crypto/account-records.ts";
+import type { AddRecord, LinkRecord, RemoveRecord } from "../../../packages/crypto/account-records.ts";
+import { isSignInMethod, type SignInMethod } from "../../../packages/protocol/account-devices-api.ts";
 import type { RelayDevice, RelayDeviceStore } from "../relay/device.ts";
 import type { AccountService } from "./service.ts";
 import type { AccountKey, AccountStore } from "./store.ts";
@@ -115,10 +115,6 @@ export async function linkThisDevice(options: { fetch: PcFetch; device: RelayDev
     return { ...rest, private_key: key.private_key, public_spki: key.public_spki, account: options.account };
   });
 }
-
-// The old server PC-to-PC contract still imports these names; no app path calls them.
-export { approveJoin, vouchedAdmission } from "./legacyJoinContract.ts";
-
 
 type KnownDevices = Readonly<Record<string, AddRecord | RemoveRecord>>;
 

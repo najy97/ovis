@@ -1,4 +1,4 @@
-import type { RepoBranchComparison, RepoDiffFilePatch, RepoDiffScope, RepoDiffStatus } from "../../shared/protocol.ts";
+import type { RepoBranchComparison, RepoDiffFilePatch, RepoDiffScope, RepoDiffStatus } from "../../packages/protocol/protocol.ts";
 import { ApiError, routeMissing } from "./api.ts";
 import { REPO_DIFF_KEY } from "./historyKeys.ts";
 import { formatBytes } from "./bridgeProgress.ts";
@@ -92,6 +92,7 @@ export function diffErrorMessage(t: Translate, error: unknown): string {
     case "read_only": return t("This device can only watch.");
     case "invalid_cwd": case "pane_not_found": return t("The pane's folder could not be read.");
     case "machine_offline": case "machine_unavailable": case "machine_timeout": return t("That PC is not reachable right now.");
+    case null:
     default: return t("Changes could not be loaded.");
   }
 }

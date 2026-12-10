@@ -5,7 +5,7 @@ import { physicalKey } from "./keys.ts";
 import { inDesktopApp, inMacApp } from "./nativeApp.ts";
 
 import type { AppActions } from "./actions.ts";
-import type { TelemetryAction } from "../../shared/telemetry.ts";
+import type { TelemetryAction } from "../../packages/protocol/telemetry.ts";
 import { tally } from "./usageCounters.ts";
 import { closePickedAgents } from "./agentPicks.ts";
 
@@ -380,9 +380,10 @@ export function useShortcuts(actions: AppActions, enabled: boolean): void {
         case "settings":
           actions.openSettings();
           break;
+        case "hold-message": case "voice": break;
       }
     };
-    // Ovis for Mac's Settings… menu item (app/mac WebPage.swift): Settings opens whatever key it has, or none
+    // The retired Ovis for Mac wrapper's Settings… menu item: Settings opens whatever key it has, or none
     const onSettingsMenu = (event: Event): void => {
       event.preventDefault();
       tally(() => actions.counted?.("settings", "menu"));

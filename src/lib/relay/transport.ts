@@ -1,20 +1,20 @@
-import type { MuxClock, WsStream } from "../../../shared/relay-mux-engine.ts";
-import { MuxStreamError } from "../../../shared/relay-mux-engine.ts";
-import { LIMITS_V1, REQUEST_HEADERS } from "../../../shared/relay-mux.ts";
-import { isTailnetCarrier, MuxProtocolError } from "../../../shared/relay-mux.ts";
-import { isOfferDirectCarrier } from "../../../shared/relay-offer.ts";
-import type { RelayOffer } from "../../../shared/relay-offer.ts";
+import type { MuxClock, WsStream } from "../../../packages/mux/relay-mux-engine.ts";
+import { MuxStreamError } from "../../../packages/mux/relay-mux-engine.ts";
+import { LIMITS_V1, REQUEST_HEADERS } from "../../../packages/mux/relay-mux.ts";
+import { isTailnetCarrier, MuxProtocolError } from "../../../packages/mux/relay-mux.ts";
+import { isOfferDirectCarrier } from "../../../packages/mux/relay-offer.ts";
+import type { RelayOffer } from "../../../packages/mux/relay-offer.ts";
 import type { EventSourceLike, Transport, WebSocketLike } from "../transport.ts";
 import { CarrierDownError } from "../transport.ts";
 import { t } from "../i18n.ts";
 import { openRelayChannel, RelayNewSessionsRefusedError, RelayOverCapError, RelayPcOfflineError, UnsafeRelayDestinationError } from "./channel.ts";
-import { AccountOpenUnsupportedError, DirectCarrierUnusableError, openRelayChannelWithFallback, pingRelays, probeDirect } from "../../../shared/relay-channel.ts";
-import { relayCandidates } from "../../../shared/relay-regions.ts";
+import { AccountOpenUnsupportedError, DirectCarrierUnusableError, openRelayChannelWithFallback, pingRelays, probeDirect } from "../../../packages/mux/relay-channel.ts";
+import { relayCandidates } from "../../../packages/protocol/relay-regions.ts";
 import { openRefusalOf } from "../account/openPc.ts";
 import type { RelayChannel, RelayChannelOptions, RelayServerInfo, RelaySocket } from "./channel.ts";
 import { indexedDeviceStore, ServerIdentityChangedError } from "./device.ts";
 import { relayResourceUrl, serveRelayResources } from "./resources.ts";
-import { startWakeDetector, type WakeDetector } from "../../../shared/relay-wake.ts";
+import { startWakeDetector, type WakeDetector } from "../../../packages/mux/relay-wake.ts";
 
 export interface RelayTransportOptions extends RelayChannelOptions {
   readonly openChannel?: typeof openRelayChannel;
@@ -714,7 +714,7 @@ export class RelayTransport implements Transport {
             // only a refusal by the PC itself, after Noise proved it is the PC, is final: the relay's own refusal of a
             // new device is no word of a direct carrier's
             if (!settled && (this.stopped || (isFatalRelayError(error, this.options) && !(error instanceof DirectCarrierUnusableError) && !(error instanceof RelayNewSessionsRefusedError)))) { settled = true; endOthers(); reject(error); }
-          }).finally(async () => {
+          }).finally(() => void (async () => {
             clearTimeout(timer);
             if (opened && !settled) {
               let waitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -724,7 +724,7 @@ export class RelayTransport implements Transport {
             lane.running--;
             next();
             if (running() === 0) resolve(undefined);
-          });
+          })());
         }
       };
       next();

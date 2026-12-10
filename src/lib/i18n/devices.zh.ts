@@ -3,15 +3,12 @@
  * components/DevicesPanel.tsx, components/ConnectPhoneDialog.tsx, components/RelaySignIn.tsx, components/PhonePanel.tsx, components/PortalPanel.tsx,
  * components/PortalAuth.tsx, components/PortalInvite.tsx, components/RelayPanel.tsx,
  * components/PushTestControls.tsx, components/AccessGate.tsx, components/LanExposureNotice.tsx,
- * components/InstallHint.tsx, components/DesktopAppHint.tsx, lib/install.ts, lib/installHint.ts, lib/portalAuth.ts, and shared/portal.ts (PORTAL_AUTH_PROBLEMS).
+ * components/InstallHint.tsx, components/DesktopAppHint.tsx, lib/install.ts, lib/installHint.ts, lib/portalAuth.ts, and packages/protocol/portal.ts (PORTAL_AUTH_PROBLEMS).
  * Register and fixed terms follow ../i18n.zh.ts; a key another feature also uses goes there.
  */
 export const DEVICES_ZH: Record<string, string> = {
   "Sign-in removed. Check this device's pairings on your PCs.": "已退出登录。请在各台 PC 上检查此设备的配对。",
   "My devices": "我的设备",
-  "Device {number}": "设备 {number}",
-  "Last used {date}": "上次使用 {date}",
-  "Last use unknown": "无使用记录",
   "No registered devices.": "没有已注册的设备。",
   "This signs the device out. Pairings outside the account stay.": "此设备将退出登录。账号以外的配对不受影响。",
   "To remove an older device, sign in again on this device.": "要移除更早注册的设备，请在此设备上重新登录。",
@@ -341,4 +338,6 @@ export const DEVICES_ZH: Record<string, string> = {
   "The Tailscale devices could not be kept out. Try again.": "没能挡住这些 Tailscale 设备。请重试。",
   "Nothing was revoked. Try again.": "未撤销任何设备。请重试。",
   "Remove them on that PC, or from a device that was added to that PC before them.": "请在那台电脑上移除，或在比它们更早加入那台电脑的设备上移除。",
+  "Choose…": "选择…",
+  "Stop": "停止",
 };

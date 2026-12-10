@@ -1,7 +1,7 @@
 import nodePath from "node:path";
-import { AGENT_CATALOG, CATALOG_PLATFORMS, type CatalogPlatform } from "../shared/agent-catalog.ts";
-import type { AgentSessionInfo, AgentStatus } from "../shared/herdr-api.generated.ts";
-import { OPENCODE_LAST_SEEN_SOURCE } from "../shared/opencode-session.ts";
+import { AGENT_CATALOG, CATALOG_PLATFORMS, type CatalogPlatform } from "../packages/protocol/agent-catalog.ts";
+import type { AgentSessionInfo, AgentStatus } from "../packages/protocol/herdr-api.generated.ts";
+import { OPENCODE_LAST_SEEN_SOURCE } from "../packages/protocol/opencode-session.ts";
 
 /**
  * Today herdr-core's snapshot names its panes here (herdr's TUI names its own); sessions and status
@@ -149,6 +149,7 @@ export function reportedStatus(state: string | null | undefined): AgentStatus {
     case "idle":
     case "done":
       return state;
+    case undefined: case null:
     default:
       return "unknown";
   }
