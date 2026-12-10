@@ -991,7 +991,8 @@ combinations can still be taken by your browser, OS or extensions.
 
 **Previous agent** and **Next agent** have no default key either. They step through the agents in
 the Agents list's order (working and waiting agents, and resting ones when their fold is open)
-across workspaces and PCs, and round at the ends; a folded or offline row is passed over. From a
+across workspaces and PCs, and round at the ends; a folded or offline row, or one whose tab is zoomed
+onto another pane, is passed over. From a
 pane that is no agent (a shell) they go to the first or the last. With no Agents list shown
 (**Workspaces** alone, **Agents** list hidden in Settings, or the list folded) they follow pinned
 agents first and then herdr's order. While you keep stepping, a finished agent that turns idle

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 
 import type { Machine } from "../../packages/protocol/machines.ts";
-import { adjacentAgent, agentStepOrder, clearAgentStep, drawnAgentList, publishAgentRows, stepAgent, syncAgentStep, type AgentTarget, type DrawnAgentList } from "./adjacentTarget.ts";
+import { adjacentAgent, agentStepOrder, clearAgentStep, drawnAgentList, publishAgentRows, stepAgent, syncAgentStep, zoomedAway, type AgentTarget, type DrawnAgentList } from "./adjacentTarget.ts";
 import { sidebarPinKey } from "./sidebarPins.ts";
 
 const a: AgentTarget = { machineId: "local", paneId: "w1-1" };
@@ -185,5 +185,39 @@ describe("agentStepOrder", () => {
 
   it("is empty with no agent anywhere", () => {
     expect(agentStepOrder([machine("local", "connected", [{ pane_id: "p2", workspace_id: "w1" }])], [])).toEqual([]);
+  });
+});
+
+describe("zoomedAway", () => {
+  // a and b share a tab, c sits in another: zooming that tab onto a means picking b lands on a
+  const zoomed = (on: string | null, zoom = true): Machine => {
+    const roster = machine("local", "connected", [
+      { pane_id: "a", workspace_id: "w1", agent: "claude" },
+      { pane_id: "b", workspace_id: "w1", agent: "codex" },
+      { pane_id: "c", workspace_id: "w2", agent: "gjc" },
+    ]);
+    const layouts = on === null ? [] : [{ tab_id: "w1:t", workspace_id: "w1", zoomed: zoom, focused_pane_id: on, panes: [], splits: [] }];
+    return { ...roster, snapshot: { ...roster.snapshot, layouts } } as unknown as Machine;
+  };
+  const at = (paneId: string): AgentTarget => ({ machineId: "local", paneId });
+
+  it("marks a pane hidden behind its tab's zoom on another pane", () => {
+    const machines = [zoomed("a")];
+    expect(zoomedAway(machines, at("b"))).toBe(true);
+    expect(zoomedAway(machines, at("a"))).toBe(false);
+    expect(zoomedAway(machines, at("c"))).toBe(false);
+  });
+
+  it("leaves every pane reachable without a zoom, or with the zoomed pane gone", () => {
+    expect(zoomedAway([zoomed(null)], at("b"))).toBe(false);
+    expect(zoomedAway([zoomed("a", false)], at("b"))).toBe(false);
+    expect(zoomedAway([zoomed("gone")], at("b"))).toBe(false);
+    expect(zoomedAway([zoomed("a")], { machineId: "remote", paneId: "b" })).toBe(false);
+  });
+
+  it("lets Next reach the agent after a zoomed-away one instead of bouncing back", () => {
+    const machines = [zoomed("a")];
+    const visible = [at("a"), at("b"), at("c")].filter((target) => !zoomedAway(machines, target));
+    expect(stepAgent({ visible, all: [at("a"), at("b"), at("c")] }, () => [], at("a"), 1)).toEqual(at("c"));
   });
 });

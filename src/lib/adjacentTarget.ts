@@ -158,6 +158,18 @@ export function clearAgentStep(): void {
 }
 
 /**
+ * Whether picking this agent lands on another pane: a tab zoomed onto another of its panes shows only that one, so the
+ * pick lands there (useSelectedLayout). Previous/Next agent passes such a row over, or it would step back where it was.
+ */
+export function zoomedAway(machines: readonly Machine[], target: AgentTarget): boolean {
+  const snapshot = machines.find((machine) => machine.id === target.machineId)?.snapshot;
+  const pane = snapshot?.panes.find((entry) => entry.pane_id === target.paneId);
+  const layout = pane === undefined ? undefined : snapshot?.layouts.find((entry) => entry.tab_id === pane.tab_id);
+  return layout?.zoomed === true && layout.focused_pane_id !== target.paneId
+    && snapshot?.panes.some((entry) => entry.pane_id === layout.focused_pane_id) === true;
+}
+
+/**
  * The agents Previous/Next agent steps through when no Agents list is shown (Workspaces alone, Agents list hidden in
  * Settings, or the list folded): pinned first, then herdr's order, on the PCs that answer.
  */

@@ -68,7 +68,7 @@ import { serverIdOfPath, shellMode } from "./lib/shellMode.ts";
 import { usePairedNotices } from "./lib/usePairedNotices.ts";
 import { takeAuthTokenFromUrl } from "./lib/authLink.ts";
 import { rosterPanes } from "./lib/dagPane.ts";
-import { adjacentTabPane, adjacentWorkspacePane, agentStepOrder, drawnAgentList, numberedTabPane, drawnWorkspaceRows, sidebarWorkspaceSteps, stepAgent, syncAgentStep, type ViewedPane } from "./lib/adjacentTarget.ts";
+import { adjacentTabPane, adjacentWorkspacePane, agentStepOrder, drawnAgentList, numberedTabPane, drawnWorkspaceRows, sidebarWorkspaceSteps, stepAgent, syncAgentStep, zoomedAway, type AgentTarget, type ViewedPane } from "./lib/adjacentTarget.ts";
 import { lastViewedPane, rememberViewedPane } from "./lib/lastViewedPane.ts";
 import { currentSidebarPins, movedSidebarPins, pinnedWorkspaceIds } from "./lib/sidebarPins.ts";
 import { sortWorkspacesByName } from "./lib/workspaceOrder.ts";
@@ -613,7 +613,11 @@ export function App() {
       },
       selectAdjacentAgent: (direction) => {
         const current = selectedPaneId === null ? null : { machineId: selectedMachineId, paneId: selectedPaneId };
-        const next = stepAgent(drawnAgentList(), () => agentStepOrder(shownMachinesRef.current, currentSidebarPins()), current, direction);
+        // a pane behind another one's zoom is passed over: picking it would land on the zoomed pane
+        const reachable = (target: AgentTarget): boolean => !zoomedAway(shownMachinesRef.current, target);
+        const drawn = drawnAgentList();
+        const list = drawn === null ? null : { visible: drawn.visible.filter(reachable), all: drawn.all };
+        const next = stepAgent(list, () => agentStepOrder(shownMachinesRef.current, currentSidebarPins()).filter(reachable), current, direction);
         if (next) selectTarget(next.machineId, next.paneId);
       },
       setView,
