@@ -17,7 +17,7 @@ import { FrameType, KEY_PROOF_FEATURE, type MuxFrame, type SessionError } from "
 import { pairFingerprint, signPairProof } from "../../../packages/protocol/pair-fingerprint.ts";
 import { decodeOffer } from "../../../packages/mux/relay-offer.ts";
 import { GLOBAL_APP } from "../../../packages/protocol/relay-regions.ts";
-import { readDeviceRegistry } from "../services/access/devices.ts";
+import { readDeviceRegistry } from "../services/access/device-registry.ts";
 import { createServer } from "../index.ts";
 import { RelayService } from "../relay/service.ts";
 import { bounded, deferred, relayConnection, TestClock } from "../relay/test-helpers.ts";
@@ -88,7 +88,7 @@ export async function memberRow(account: string) {
 /**
  * `accountFetch`: what the PC's calls to the account service reach, given the test account service; that service
  * itself by default. `accountService`: OVIS_ACCOUNT_SERVICE_URL's value (`off` turns it off). `server`: further options
- * of createServer. `relayPort`: a relay the test runs on this machine (relay/bun.ts), which its relay links to and comes
+ * of createServer. `relayPort`: a relay the test runs on this machine (apps/relay/bun.ts), which its relay links to and comes
  * online on, over plain ws at its `wss://` name, in place of a socket that never opens.
  */
 export async function pairingPc(options: { rows?: readonly { created_at: string }[]; accountFetch?: (request: Request, service: FakeAccountService) => Promise<Response>; accountService?: string; server?: Partial<Parameters<typeof createServer>[0]>; prepare?: (stateDir: string) => void; startRelay?: boolean; relayPort?: number; relayPass?: boolean } = {}) {

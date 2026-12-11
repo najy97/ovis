@@ -1,8 +1,9 @@
-import { importPublicKey, importSecretKey, openDaemonSecureChannel } from "../../../packages/mux/relay-e2ee.ts";
-import type { Transport } from "../../../packages/mux/relay-e2ee.ts";
+import { importPublicKey, importSecretKey, openDaemonCarrier, retireCarrier, retiredClose } from "../../../packages/mux/relay-e2ee.ts";
+import type { SecureChannel, Transport } from "../../../packages/mux/relay-e2ee.ts";
 import type { MuxClock } from "../../../packages/mux/relay-mux-engine.ts";
 import type { RequestServices } from "../routes/dispatch.ts";
 import type { RelayIdentity } from "./identity.ts";
+import type { SuiteRecord } from "../../../packages/crypto/suite-record.ts";
 import { PAIR_APPROVAL_MS } from "../../../packages/crypto/relay-pair-sas.ts";
 import { RelaySession, relayClock } from "./session.ts";
 import type { RelaySocketHandlers } from "./virtual-socket.ts";
@@ -12,14 +13,15 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { answerServerChallenge, PERMANENT_SERVER_PROOF_REFUSALS, SERVER_PROOF_CLOSE } from "../../../packages/crypto/relay-server-proof.ts";
 import { RELAY_PASS_CLOSE, RELAY_PASS_HEADER, parseRelayPass, relayPassAdmitsNewSessions } from "../../../packages/protocol/relay-pass.ts";
 import { SignedInSessions } from "./admissions.ts";
+import type { ResumeTable } from "./resume.ts";
 import type { RelayErrorCode } from "../../../packages/protocol/protocol.ts";
 import { startWakeDetector, type WakeDetector } from "../../../packages/mux/relay-wake.ts";
 
 export type LinkErrorCode = Extract<RelayErrorCode, "relay_unreachable" | "server_key_refused" | "pass_required">;
 
-/** Signed-in sessions this PC serves at once, as many as the relay lets in (relay/core.ts MAX_CLIENTS). */
+/** Signed-in sessions this PC serves at once, as many as the relay lets in (apps/relay/core.ts MAX_CLIENTS). */
 const MAX_SESSIONS = 8;
-/** Clients still signing in beyond those, as many as the relay holds waiting (relay/core.ts MAX_PENDING). */
+/** Clients still signing in beyond those, as many as the relay holds waiting (apps/relay/core.ts MAX_PENDING). */
 const MAX_PENDING = 4;
 /** A relay control message is a short JSON object (a sync names at most 8 ids). */
 const CONTROL_MESSAGE_BYTES = 4096;
@@ -29,7 +31,7 @@ const PASS_REFUSED_RETRY_MS = 30 * 60_000;
 const NEW_SESSION_CLOSE_MS = 2_000;
 /**
  * The least time between two pass renewals on one control socket. The relay checks one a minute per socket and drops
- * any sooner without a word (relay/core.ts RENEWAL_GAP_MS), counted from when each reached it: 5 s more covers a first
+ * any sooner without a word (apps/relay/core.ts RENEWAL_GAP_MS), counted from when each reached it: 5 s more covers a first
  * one that travelled longer than the second.
  */
 const RENEWAL_GAP_MS = 65_000;
@@ -60,6 +62,12 @@ export interface RelayLinkOptions {
   readonly relayHints?: () => readonly string[];
   readonly directCarriers?: (tailnet: boolean) => readonly string[];
   readonly sessions?: SignedInSessions;
+  /** This PC's signed suite record, for a device that offers the strip check (RelaySessionOptions.suiteRecord). */
+  readonly suiteRecord?: (suites: readonly number[]) => SuiteRecord | undefined;
+  /** The resumable sessions, shared with the other links and the direct carriers like `sessions`. */
+  readonly resumeTable?: ResumeTable;
+  /** The suites this PC accepts, read once per connection as its hello arrives (suites.ts pcSuites); suite 1 alone without it. */
+  readonly suites?: () => readonly number[];
 }
 
 export interface RelayPassNotice { readonly state: "ok" | "missing" | "invalid" | "expired"; readonly enforce_at: string | null; readonly mode?: "grace" | "enforce" }
@@ -90,6 +98,8 @@ interface DataConnection {
   deviceId?: string;
   release?: () => void;
   chosen?: () => void;
+  /** Ends this data connection from this end: its owner retires it, its keys cleared, before its socket closes (relay-e2ee.ts retireCarrier). */
+  readonly retire: (code?: number, reason?: string) => void;
 }
 
 function boundConnection(frame: unknown): string | null {
@@ -260,7 +270,7 @@ export class RelayLink {
         }
       } else if ("connection_id" in value && typeof value.connection_id === "string" && /^[0-9a-f]{32}$/.test(value.connection_id)) {
         if (value.type === "connected") this.openData(value.connection_id);
-        else if (value.type === "disconnected") this.data.get(value.connection_id)?.socket.close();
+        else if (value.type === "disconnected") this.data.get(value.connection_id)?.retire();
         else socket.close();
       } else socket.close();
     };
@@ -312,7 +322,7 @@ export class RelayLink {
     this.cancelRetry = this.clock.setTimeout(() => this.openControl(), delay);
   }
 
-  /** Whether one more client may start signing in; the relay bounds who reaches this PC (relay/core.ts: MAX_CLIENTS answered, MAX_PENDING waiting). */
+  /** Whether one more client may start signing in; the relay bounds who reaches this PC (apps/relay/core.ts: MAX_CLIENTS answered, MAX_PENDING waiting). */
   private hasRoom(id: string): boolean {
     if (this.stopped || this.data.has(id)) return false;
     // a client still signing in holds no session place and is closed at its deadline (serveData)
@@ -393,12 +403,19 @@ export class RelayLink {
 
   private serveData(id: string, socket: WebSocket, proven: boolean): void {
     // Runs until the client signs in or pairs, not just until the protected channel opens.
-    const deadline = () => {
-      if (entry.session?.verifying) entry.cancelTimeout = this.clock.setTimeout(() => socket.close(), SIGN_IN_GRACE_MS);
-      else if (entry.session?.pairing) entry.cancelTimeout = this.clock.setTimeout(deadline, PAIR_APPROVAL_MS);
-      else socket.close();
+    const transport: Transport = {
+      onmessage: null, onclose: null, onerror: null,
+      send: (data) => { socket.send(data); },
+      close: (code, reason) => socket.close(code, reason),
     };
-    const entry: DataConnection = { socket, sockets: new Set(), cancelTimeout: this.clock.setTimeout(deadline, 15_000) };
+    const retire = (code?: number, reason = "Relay data connection retired"): void =>
+      retireCarrier(transport, (closeCode, closeReason) => { if (closeCode === undefined) socket.close(); else socket.close(closeCode, closeReason); }, code, reason);
+    const deadline = () => {
+      if (entry.session?.verifying) entry.cancelTimeout = this.clock.setTimeout(() => retire(), SIGN_IN_GRACE_MS);
+      else if (entry.session?.pairing) entry.cancelTimeout = this.clock.setTimeout(deadline, PAIR_APPROVAL_MS);
+      else retire();
+    };
+    const entry: DataConnection = { socket, retire, sockets: new Set(), cancelTimeout: this.clock.setTimeout(deadline, 15_000) };
     this.data.set(id, entry);
     // The relay refuses a client outright once 8 are answered, before this PC hears of it, so a room full
     // of clients that never sign in would turn everyone away. Keep a place free: the oldest client not
@@ -409,15 +426,10 @@ export class RelayLink {
       const oldest = waiting.find(([, candidate]) => !candidate.session?.pairing) ?? waiting[0];
       if (oldest) {
         this.data.delete(oldest[0]);
-        oldest[1].socket.close();
+        oldest[1].retire();
       }
     }
     let proofAnswered = proven;
-    const transport: Transport = {
-      onmessage: null, onclose: null, onerror: null,
-      send: (data) => { socket.send(data); },
-      close: (code, reason) => socket.close(code, reason),
-    };
     socket.onmessage = (event) => {
       if (!proofAnswered) {
         proofAnswered = this.prove(socket, event.data, "data", id);
@@ -426,14 +438,15 @@ export class RelayLink {
       if (event.data === '{"type":"pong"}') return;
       if (typeof event.data === "string" || event.data instanceof ArrayBuffer) {
         transport.onmessage?.({ data: event.data, isBinary: typeof event.data !== "string" });
-      } else socket.close();
+      } else retire();
     };
-    socket.onerror = () => { transport.onerror?.(new Error("Relay data connection failed")); socket.close(); };
+    // the carrier's owner hears the error first and retires it, its keys zeroed, before the socket is asked to close
+    socket.onerror = () => retire(1011, "Relay data connection failed");
     socket.onclose = (event) => {
       entry.cancelTimeout();
       entry.cancelKeepalive?.();
+      // a session held for a resume keeps its place: it is released when the session ends (onClose below)
       transport.onclose?.(event.code, event.reason);
-      entry.release?.();
       if (this.data.get(id) === entry) this.data.delete(id);
     };
     const heartbeat = () => {
@@ -443,17 +456,38 @@ export class RelayLink {
     };
     if (proven) entry.cancelKeepalive = this.clock.setTimeout(heartbeat, 10_000);
     else socket.onopen = () => { entry.cancelKeepalive = this.clock.setTimeout(heartbeat, 10_000); };
-    void openDaemonSecureChannel(transport, {
+    let resumeKey: Uint8Array | undefined;
+    /** The channel of this carrier's handshake once open: an error retires it, which zeroes its keys, before the socket closes. */
+    let secure: SecureChannel | undefined;
+    const table = this.options.resumeTable;
+    void openDaemonCarrier(transport, {
       daemonKeyPair: {
         publicKey: importPublicKey(this.options.identity.public_key),
         secretKey: importSecretKey(this.options.identity.secret_key),
       },
-      events: { onmessage: (data) => { if (!this.stopped) entry.session?.receive(data); } },
+      ...(this.options.suites ? { suites: this.options.suites } : {}),
+      events: {
+        onmessage: (data) => { if (!this.stopped) entry.session?.receive(data); },
+        onerror: (error) => secure?.close(...retiredClose(error, 1011, "Relay data connection failed")),
+      },
+      ...table ? {
+        onResumeKey: (key: Uint8Array) => { resumeKey = key; },
+        // a resumed carrier adopts the session it names: it holds that session's place, never a new one
+        onResume: (text: string) => table.request(text, transport, (deviceId) => {
+          if (this.data.get(id) !== entry) return;
+          entry.cancelTimeout();
+          entry.deviceId = deviceId;
+        }),
+      } : {},
     }).then((channel) => {
-      if (this.stopped || this.data.get(id) !== entry || !channel.isOpen()) { channel.close(); return; }
+      if (channel === null) return;
+      if (this.stopped || this.data.get(id) !== entry || !channel.isOpen()) { resumeKey?.fill(0); channel.close(); return; }
+      secure = channel;
       const handlers = this.options.services.core.socketHandlers;
       entry.session = new RelaySession({
         channel, services: this.options.services, port: this.options.port, serverId: this.options.identity.server_id,
+        ...table && resumeKey ? { resumeTable: table, resumeKey } : {},
+        onClose: () => entry.release?.(),
         serverVersion: this.options.serverVersion ?? appBuild.version(), minSupportedClient: this.options.minSupportedClient ?? MIN_SUPPORTED_CLIENT_VERSION,
         routingOverhead: 0, maxWireMessageBytes: 64 * 1024,
         onAuthenticated: (deviceId) => this.authenticated(id, entry, deviceId),
@@ -461,13 +495,14 @@ export class RelayLink {
         refuseNewDevice: () => this.refuseNewDevice(id, entry),
         ...(this.options.relayHints ? { relayHints: this.options.relayHints } : {}),
         ...(this.options.directCarriers ? { directCarriers: this.options.directCarriers } : {}),
+        ...(this.options.suiteRecord ? { suiteRecord: this.options.suiteRecord } : {}),
         websocket: {
           ...handlers,
           open: (peer) => { entry.sockets.add(peer); return handlers.open(peer); },
           close: (peer, code, reason) => { entry.sockets.delete(peer); handlers.close(peer, code, reason); },
         },
       });
-    }).catch(() => socket.close());
+    }).catch(() => retire());
   }
 
   /**
@@ -487,14 +522,14 @@ export class RelayLink {
   /**
    * A pairing on this client's session would make a device new to this PC (RelaySession refuseNewDevice). While the
    * relay refuses new sessions, the PC names the client on its control socket and the relay closes it `4403`
-   * (relay/README.md, "New sessions"); the PC makes no device either way, and closes the data socket itself should
+   * (apps/relay/README.md, "New sessions"); the PC makes no device either way, and closes the data socket itself should
    * the relay not. Nothing is said before that: a client that only knows the server_id learns nothing of the pass.
    */
   private refuseNewDevice(id: string, entry: DataConnection): boolean {
     if (this.data.get(id) !== entry || !this.refusesNewDevices()) return false;
     if (this.proven && this.proven === this.control) this.proven.send(JSON.stringify({ type: "new_session", connection_id: id }));
     entry.cancelTimeout();
-    entry.cancelTimeout = this.clock.setTimeout(() => entry.socket.close(), NEW_SESSION_CLOSE_MS);
+    entry.cancelTimeout = this.clock.setTimeout(() => entry.retire(), NEW_SESSION_CLOSE_MS);
     return true;
   }
 
@@ -502,7 +537,8 @@ export class RelayLink {
     if (this.data.get(id) !== entry) return;
     entry.cancelTimeout();
     entry.deviceId = deviceId;
-    const line = entry.session ? { route: "relay" as const, relay: this.options.relay, since: Date.now(), mux: entry.session.mux } : undefined;
+    const session = entry.session;
+    const line = session ? { route: "relay" as const, relay: this.options.relay, since: Date.now(), mux: session.mux, suspended: () => session.suspended } : undefined;
     const admission = this.signedIn.candidate(deviceId, () => entry.session?.close("resource_exhausted"), line);
     entry.release = admission.release;
     entry.chosen = admission.chosen;
@@ -527,7 +563,7 @@ export class RelayLink {
         entry.session.mux.goAway("shutdown", 0);
         await entry.session.mux.flush();
       }
-      entry.socket.close();
+      entry.retire();
       entry.release?.();
     }));
     control?.close();
