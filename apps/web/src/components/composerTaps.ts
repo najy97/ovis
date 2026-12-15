@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type Dispatch, type RefObject, type SetStateAction } from "react";
 
-import { MAX_COMPOSER_CHARS, removeMention, type PlacedMention } from "../lib/compose.ts";
+import { fieldText, MAX_COMPOSER_CHARS, removeMention, type PlacedMention } from "../lib/compose.ts";
 import { composerDrafts } from "../lib/composerDraft.ts";
 import { formatChars, pasteOverflow } from "../lib/composerLength.ts";
-import { countPasteLines, createPastedTextFile, shouldAttachLongPaste } from "../lib/composerLongPaste.ts";
+import { countPasteLines, createPastedTextFile, keptOfInsertion, shouldAttachLongPaste } from "../lib/composerLongPaste.ts";
 import { useT } from "../lib/i18n.ts";
 import { trackAcceptSwipe, type SwipeMove, type SwipeVerdict } from "../lib/swipeAccept.ts";
 import type { Attachment, ComposerNote, PastedAttachmentNote } from "./ComposerAttachments.tsx";
@@ -54,6 +54,7 @@ export function useAcceptSwipe(swipeable: boolean, accept: RefObject<() => void>
 
 export interface CommitWaitInput {
   connected: boolean;
+  drops: RefObject<number>;
   send: () => boolean;
   sendRef: RefObject<() => boolean>;
   connectedRef: RefObject<boolean>;
@@ -64,7 +65,7 @@ export interface CommitWaitInput {
 }
 
 /** Send tapped while the keyboard still composes a word: the tap waits for the commit, until a deadline. */
-export function useCommitWait({ connected, send, sendRef, connectedRef, textRef, textareaRef, composingRef, setNote }: CommitWaitInput) {
+export function useCommitWait({ connected, drops, send, sendRef, connectedRef, textRef, textareaRef, composingRef, setNote }: CommitWaitInput) {
   const t = useT();
 
 
@@ -74,7 +75,7 @@ export function useCommitWait({ connected, send, sendRef, connectedRef, textRef,
   // composition on a focus change and fires compositionend at once), and the refocus inside the
   // same gesture keeps the keyboard up. A keyboard that still does not commit by the tap's
   // deadline gets the tap withdrawn with a note, so a later commit never sends on its own.
-  const commitWait = useRef<{ timer: ReturnType<typeof setTimeout> | null; deadline: number } | null>(null);
+  const commitWait = useRef<{ timer: ReturnType<typeof setTimeout> | null; deadline: number; pressedOn: number } | null>(null);
   const clearCommitWait = useCallback(() => {
     if (commitWait.current?.timer != null) clearTimeout(commitWait.current.timer);
     commitWait.current = null;
@@ -102,7 +103,7 @@ export function useCommitWait({ connected, send, sendRef, connectedRef, textRef,
     // only a tap on a live connection waits for the commit: the wait ends with that connection
     if (!composingRef.current || !connected) { clearCommitWait(); send(); return; }
     clearCommitWait();
-    const tapped = { timer: null, deadline: Date.now() + COMMIT_WAIT_MS };
+    const tapped = { timer: null, deadline: Date.now() + COMMIT_WAIT_MS, pressedOn: drops.current };
     commitWait.current = tapped;
     const element = textareaRef.current;
     if (element !== null && document.activeElement === element) {
@@ -111,17 +112,17 @@ export function useCommitWait({ connected, send, sendRef, connectedRef, textRef,
     }
     // committed inside the tap (Chrome, Gboard): compositionend already queued the send, no note
     if (composingRef.current && commitWait.current === tapped) awaitCommit(tapped);
-  }, [awaitCommit, clearCommitWait, connected, send]);
+  }, [awaitCommit, clearCommitWait, connected, drops, send]);
   const sendCommitted = useCallback(() => {
     const current = commitWait.current;
     if (current === null) return;
     if (composingRef.current) { awaitCommit(current); return; }
     clearCommitWait();
     setNote(null);
-    if (!sendRef.current() && textRef.current.trim().length > 0) {
+    if ((current.pressedOn !== drops.current || !sendRef.current()) && textRef.current.trim().length > 0) {
       setNote(connectedRef.current ? t("Not sent. Send it again.") : t("Not sent: the terminal is disconnected."));
     }
-  }, [awaitCommit, clearCommitWait, t]);
+  }, [awaitCommit, clearCommitWait, drops, t]);
   return { commitWait, sendTapped, sendCommitted };
 }
 
@@ -162,13 +163,13 @@ export function usePasteAndSend({
   /** each change of the box's text: a read that answers after any edit (typed and cleared too) sends nothing */
   const textEdits = useRef({ text, count: 0 });
   if (textEdits.current.text !== text) textEdits.current = { text, count: textEdits.current.count + 1 };
-  const pasted = useRef<{ key: string; text: string } | null>(null);
+  const pasted = useRef<{ key: string; text: string; pressedOn: number } | null>(null);
   useEffect(() => {
     const waiting = pasted.current;
     if (waiting === null) return;
     pasted.current = null;
-    if (waiting.key === draftKey && waiting.text === saved) send();
-  }, [draftKey, saved, send]);
+    if (waiting.pressedOn === drops.current && waiting.key === draftKey && waiting.text === saved) send();
+  }, [draftKey, drops, saved, send]);
   const pasteAndSend = useCallback(() => {
     if (pasteReadingRef.current || composingRef.current) return;
     if (!connected || sending || textRef.current !== "" || attachmentsRef.current.length > 0) return;
@@ -192,7 +193,7 @@ export function usePasteAndSend({
       if (stored.text !== "" || stored.sending) return;
       textRef.current = clip;
       caretRef.current = clip.length;
-      pasted.current = { key, text: clip };
+      pasted.current = { key, text: clip, pressedOn };
       composerDrafts.set(key, clip, "replace");
       setCaret(clip.length);
     }, () => {
@@ -228,6 +229,13 @@ export interface ComposerPasteInput {
   secretUp: (() => boolean) | undefined;
 }
 
+/**
+ * A long text a phone keyboard put in at once (its clipboard panel or the chip over its keys), which no paste
+ * event announces: the native insertText whose data is the whole text, read before the box clips it to its length.
+ * Where that insertion could not be cancelled, the change it made is taken back on the next input, if it is that one.
+ */
+interface KeyboardInsert { data: string; start: number; end: number; before: string }
+
 /** A paste into the box: files are attached, a long text as a file when Settings asks, and what the box cuts is said. */
 export function useComposerPaste({
   textRef, textareaRef, composingRef, compositionStart, places, placed, pastedTexts, pasteCutNote, syncPlaces, removeAttachment,
@@ -236,6 +244,7 @@ export function useComposerPaste({
   const t = useT();
 
   const pastedTextCount = useRef(0);
+  const keyboardInsert = useRef<KeyboardInsert | null>(null);
 
   const pasteAttachmentAsText = useCallback((entry: PastedAttachmentNote) => {
     syncPlaces(textRef.current);
@@ -259,6 +268,66 @@ export function useComposerPaste({
     textareaRef.current?.focus();
   }, [drafted, removeAttachment, setTextAndCaret, syncPlaces, t]);
 
+  const attachesLong = useCallback((text: string) => attachLongPaste && !viewOnly && !secretUp?.() && shouldAttachLongPaste(text),
+    [attachLongPaste, secretUp, viewOnly]);
+
+  /** `text` attached as a file where the draft's `start`..`end` stood (that selection dropped), with Paste as text */
+  const attachLongText = useCallback((text: string, start: number, end: number) => {
+    if (end > start) {
+      const current = textRef.current;
+      setTextAndCaret(current.slice(0, start) + current.slice(end), start);
+    }
+    const file = createPastedTextFile(text, ++pastedTextCount.current);
+    const [attached] = uploadImages([file], start);
+    if (!attached) return;
+    const entry: PastedAttachmentNote = { pastedAttachment: attached, text, place: start, lines: countPasteLines(text), chars: text.length };
+    pastedTexts.current.set(attached.id, entry);
+    setNote(entry);
+  }, [setNote, setTextAndCaret, uploadImages]);
+
+  /**
+   * The box's native beforeinput. Only an insertText outside a composition counts: a paste, a drop, autocorrect,
+   * undo and redo come with their own inputType, Korean and dictation compose, and the composer's own fills (a restored
+   * draft, a dictation it writes, Paste as text) send no input event at all.
+   */
+  const onBeforeInput = useCallback((event: InputEvent) => {
+    keyboardInsert.current = null;
+    if (event.inputType !== "insertText" || event.isComposing || composingRef.current || event.data === null || !attachesLong(event.data)) return;
+    const box = event.currentTarget as HTMLTextAreaElement;
+    const { start, end } = readSelection();
+    if (event.cancelable) event.preventDefault();
+    // a box with no room keeps none of it and sends no input event after: nothing to take back, attached now
+    const kept = box.maxLength < 0 ? event.data : keptOfInsertion(fieldText(event.data), box.maxLength - (box.value.length - (box.selectionEnd - box.selectionStart)));
+    if (event.cancelable || kept === "") {
+      attachLongText(event.data, start, end);
+      return;
+    }
+    keyboardInsert.current = { data: event.data, start, end, before: textRef.current };
+  }, [attachLongText, attachesLong, readSelection]);
+
+  /**
+   * The input after an insertText that could not be cancelled. Where the box changed by exactly that text, whole
+   * or as the box keeps it in the room its length left (keptOfInsertion), the change is taken back and the whole text
+   * attached, as onBeforeInput would have; any other change is left to the box. Taken by the next input whatever it is,
+   * so it never waits for a later one: the input and change events of one edit attach it once.
+   */
+  const takeKeyboardInsert = useCallback((element: HTMLTextAreaElement): boolean => {
+    const insert = keyboardInsert.current;
+    keyboardInsert.current = null;
+    if (insert === null || textRef.current !== insert.before) return false;
+    const head = fieldText(insert.before.slice(0, insert.start));
+    const tail = fieldText(insert.before.slice(insert.end));
+    const whole = fieldText(insert.data);
+    const { value } = element;
+    if (value.length <= head.length + tail.length || !value.startsWith(head) || !value.endsWith(tail)) return false;
+    const put = value.slice(head.length, value.length - tail.length);
+    if (put !== whole && (element.maxLength < 0 || put !== keptOfInsertion(whole, element.maxLength - head.length - tail.length))) return false;
+    element.value = fieldText(insert.before);
+    element.setSelectionRange(head.length, head.length + fieldText(insert.before.slice(insert.start, insert.end)).length);
+    attachLongText(insert.data, insert.start, insert.end);
+    return true;
+  }, [attachLongText]);
+
   const onPaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       const box = event.currentTarget;
@@ -271,29 +340,13 @@ export function useComposerPaste({
         void uploadImages(images, placeHere());
         return;
       }
+      keyboardInsert.current = null;
       const pasted = event.clipboardData.getData("text");
-      if (attachLongPaste && !viewOnly && !secretUp?.() && shouldAttachLongPaste(pasted)) {
+      if (attachesLong(pasted)) {
         event.preventDefault();
         const selected = readSelection();
         const start = composingRef.current ? compositionStart.current : selected.start;
-        const end = composingRef.current ? start : selected.end;
-        if (end > start) {
-          const current = textRef.current;
-          setTextAndCaret(current.slice(0, start) + current.slice(end), start);
-        }
-        const file = createPastedTextFile(pasted, ++pastedTextCount.current);
-        const [attached] = uploadImages([file], start);
-        if (attached) {
-          const entry: PastedAttachmentNote = {
-            pastedAttachment: attached,
-            text: pasted,
-            place: start,
-            lines: countPasteLines(pasted),
-            chars: pasted.length,
-          };
-          pastedTexts.current.set(attached.id, entry);
-          setNote(entry);
-        }
+        attachLongText(pasted, start, composingRef.current ? start : selected.end);
         return;
       }
       const over = pasteOverflow(box.value, box.selectionStart, box.selectionEnd, pasted, MAX_COMPOSER_CHARS);
@@ -305,8 +358,8 @@ export function useComposerPaste({
         setTimeout(() => { pasteCutNote.current = null; }, 0);
       }
     },
-    [placeHere, readSelection, secretUp, setTextAndCaret, attachLongPaste, t, uploadImages, viewOnly],
+    [attachLongText, attachesLong, placeHere, readSelection, t, uploadImages],
   );
 
-  return { pasteAttachmentAsText, onPaste };
+  return { pasteAttachmentAsText, onPaste, onBeforeInput, takeKeyboardInsert };
 }

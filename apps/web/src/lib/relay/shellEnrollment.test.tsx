@@ -10,12 +10,12 @@ import { deriveServerId } from "../../../../../packages/crypto/relay-server-proo
 import { RelayShell, type RelayShellProps } from "../../components/RelayShell.tsx";
 import { ReadyCheckpoint } from "../../components/RelayShellScreens.tsx";
 import { myPcs } from "../account/myPcs.ts";
-import { memoryAccountStore } from "../account/store.ts";
+import { memoryAccountStore } from "../../../../../packages/account/store.ts";
 import { SettingsProvider } from "../settings.ts";
 import { nativeTransport, setTransport } from "../transport.ts";
 import type { RelayDevice, ShellDeviceStore } from "./device.ts";
 import { mountRelayShell } from "./shell.tsx";
-import { createShellTestPage } from "./shell.test.tsx";
+import { createShellTestPage } from "./shell.fixture.ts";
 import { RelayTransport } from "./transport.ts";
 
 let waiting: (() => void)[] = [];

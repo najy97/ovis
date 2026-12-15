@@ -7,6 +7,7 @@
  * Register and fixed terms follow ../i18n.ja.ts; a key another feature also uses goes there.
  */
 export const COMPOSER_JA: Record<string, string> = {
+  "This draft belongs to another Codex conversation. Switch back or edit it to send it here.": "この下書きは別の Codex の会話で作成されました。元の会話に戻るか、ここで送るには下書きを編集してください。",
   "Deny": "拒否",
   "Next question": "次の質問",
   "Edit queued message": "キュー内のメッセージを編集",
@@ -23,6 +24,7 @@ export const COMPOSER_JA: Record<string, string> = {
   "Not sent: the page that started this agent left before it was ready. Send it now or discard it.": "未送信: このエージェントを起動したページが準備完了前に閉じられました。今すぐ送信するか破棄してください。",
   "Not sent: something was typed in the terminal while omp was starting. Check its input line there, then send this message.": "未送信: omp の起動中にターミナルへ入力がありました。ターミナルの入力行を確認してから、このメッセージを送信してください。",
   "Not sent: the agent started for this message has ended. Review the message before sending it.": "未送信: このメッセージのために起動したエージェントは終了しました。送信する前にメッセージを確認してください。",
+  "This PC can't send to the selected conversation. Your draft stayed here. Use the terminal.": "この PC から選択した会話に送信できません。下書きは残っています。ターミナルを使ってください。",
   "Not sent: the pane's terminal or agent session changed. Review the message before sending it again.": "未送信: ペインのターミナルまたはエージェントセッションが変わりました。再送信する前にメッセージを確認してください。",
   "Skip question": "質問をスキップ",
   "Submit ({n})": "送信 ({n})",
@@ -116,7 +118,6 @@ export const COMPOSER_JA: Record<string, string> = {
   "{name} could not be attached": "{name} を添付できませんでした",
   "Not sent: Claude Code's rewind dialog is open in the terminal. Finish or close it there (Esc), then send this message.": "未送信: ターミナルで Claude Code の巻き戻しダイアログが開いています。そこで完了するか閉じて (Esc) から、このメッセージを送信してください。",
   "Not updated: the question on screen may have changed.": "更新されていません：画面の質問が変わっている可能性があります。",
-  "Send": "送信",
   "The dictation does not fit in the box": "音声入力の内容が入力欄の上限を超えるため挿入しませんでした",
   "No speech was heard": "音声が聞こえませんでした",
   "Add an OpenAI API key in Settings > Voice input": "設定 > 音声入力で OpenAI API キーを追加してください",
@@ -156,7 +157,6 @@ export const COMPOSER_JA: Record<string, string> = {
   "Not sent: the terminal is disconnected.": "未送信: ターミナルが切断されています。",
   "{count} characters of the paste did not fit: a message holds {max}.": "貼り付けた内容のうち {count} 文字が収まりませんでした。メッセージは {max} 文字までです。",
   "Dismiss notice": "通知を閉じる",
-  "Notices": "お知らせ",
   "Insert text without Enter": "Enter なしでテキストを挿入",
   "Insert text": "挿入",
   "Insert takes one line. Send several lines, or insert them one at a time.": "挿入できるのは 1 行だけです。複数行は送信するか、1 行ずつ挿入してください。",

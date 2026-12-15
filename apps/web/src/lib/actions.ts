@@ -14,7 +14,7 @@ export interface PaneControls {
 }
 
 export interface AppActions {
-  selectPane: (paneId: string) => void;
+  selectPane: (paneId: string, focusInput?: boolean) => void;
   selectAdjacentPane: (direction: -1 | 1) => void;
   selectAdjacentTab: (direction: -1 | 1) => void;
   selectTabNumber: (number: number) => void;
@@ -31,7 +31,7 @@ export interface AppActions {
   renameTab: () => void;
   openTerminalTab: (target?: { machineId: string; workspaceId: string }) => Promise<void>;
   moveTabToWorkspace: (target: { machineId: string; tabId: string; workspaceId: string; notice?: boolean }) => Promise<void>;
-  openSessionHistory: (target?: { machineId: string; workspaceId: string; agent?: string | null; scope?: "pane" | "workspace"; paneId?: string }) => void;
+  openSessionHistory: (target?: { machineId: string; workspaceId: string; agent?: string | null | undefined; scope?: "pane" | "workspace"; paneId?: string }) => void;
   openWorktree?: (mode: "create" | "open") => void;
   openPalette: (query?: string) => void;
   agentStarted: (machineId: string, paneId: string) => void;

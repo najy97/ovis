@@ -5,6 +5,7 @@ import type { PaneModelState } from "../../../../packages/protocol/pane-model.ts
 import type { ConversationMetadata } from "../../../../packages/protocol/protocol.ts";
 import * as api from "../lib/api.ts";
 import { openPage, type Page } from "../lib/page.fixture.ts";
+import { PaneShownContext } from "../lib/paneSubmitContext.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { CHANGE_DEADLINE_MS, ModelSwitch, reportedModelName, rowNames, usePaneModel } from "./ComposerModel.tsx";
 
@@ -41,12 +42,13 @@ describe("the composer's model switch", () => {
   /** a change is answered once this settles */
   let holds: Promise<void> | null;
   let changes: number;
+  let posted: unknown[];
   /** a read fails without saying anything of the pane */
   let breaks: boolean;
   let reads: number;
 
-  function Pill({ kind, status }: { kind: string; status: string }) {
-    const control = usePaneModel(PANE, kind, reports, true, status);
+  function Pill({ kind, status, target }: { kind: string; status: string; target?: string | null }) {
+    const control = usePaneModel(PANE, kind, reports, true, status, target);
     return <ModelSwitch control={control}>{`${control.shown.model ?? "none"} ${control.shown.effort ?? "none"}`}</ModelSwitch>;
   }
 
@@ -70,6 +72,7 @@ describe("the composer's model switch", () => {
     holds = null;
     readHolds = null;
     changes = 0;
+    posted = [];
     breaks = false;
     reads = 0;
     spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
@@ -87,7 +90,9 @@ describe("the composer's model switch", () => {
       changes += 1;
       await holds;
       if (refuses !== null) return Response.json({ error: { code: "model_change_failed", message: refuses } }, { status: 409 });
-      const { pane_id: _, ...change } = JSON.parse(String(init.body)) as { pane_id: string; model?: string; effort?: string };
+      const body = JSON.parse(String(init.body)) as { pane_id: string; binding?: string; model?: string; effort?: string };
+      posted.push(body);
+      const { pane_id: _, binding: _binding, ...change } = body;
       agent = { ...agent, current: { ...agent.current, ...change } };
       return Response.json({ ...agent, applied: true });
     }, { preconnect: globalThis.fetch.preconnect }));
@@ -109,7 +114,7 @@ describe("the composer's model switch", () => {
   // what is compared is always text or a count: a failed comparison of happy-dom's nodes prints the whole document
   const menu = () => document.querySelector<HTMLElement>(".composer-model-menu");
   const all = (selector: string) => [...(menu()?.querySelectorAll<HTMLElement>(selector) ?? [])];
-  const edges = () => ({ top: menu()?.style.top, bottom: menu()?.style.bottom });
+  const side = () => menu()?.getAttribute("data-side");
   const models = () => all('.composer-model-models [role="menuitemradio"]');
   const efforts = () => all('.composer-model-efforts [role="menuitemradio"]');
   const names = (rows: HTMLElement[]) => rows.map((row) => row.textContent);
@@ -192,6 +197,28 @@ describe("the composer's model switch", () => {
     expect(switches()).toBe(1);
   });
 
+  it.each(["selection-2", null])("closes the old Codex picker and drops late reads when the selection becomes %s", async (target) => {
+    const showSelection = (target: string | null, status = "idle") => page.render(
+      <SettingsProvider><Pill kind="codex" status={status} target={target} /></SettingsProvider>,
+    );
+    await showSelection("selection-1");
+    await press(pill());
+    expect(models().length).toBeGreaterThan(1);
+    const old = Promise.withResolvers<void>();
+    readHolds = old.promise;
+    await showSelection("selection-1", "done");
+    const fresh = Promise.withResolvers<void>();
+    readHolds = fresh.promise;
+    agent = { ...agent, current: { model: "sonnet", effort: "low" } };
+    await showSelection(target, "done");
+    expect(menu() === null).toBe(true);
+    expect(switches()).toBe(0);
+    await act(async () => fresh.resolve());
+    await act(async () => old.resolve());
+    expect(pill().textContent).toBe("sonnet low");
+    expect(changes).toBe(0);
+  });
+
   it("shows nothing of what one agent answered once the pane runs another agent", async () => {
     await open();
     await press(models()[1]);
@@ -239,6 +266,18 @@ describe("the composer's model switch", () => {
     await press(row());
     await until(() => pill().textContent === runs);
     expect(document.querySelectorAll(".composer-model-menu").length).toBe(0);
+  });
+
+  it("sends the binding of the choices displayed, then uses the binding returned with the new choices", async () => {
+    agent = { ...agent, binding: "first" };
+    await open();
+    agent = { ...agent, binding: "next" };
+    await press(models()[1]);
+    await until(() => pill().textContent === "sonnet high");
+    await press(pill());
+    await press(efforts()[0]);
+    await until(() => pill().textContent === "sonnet low");
+    expect(posted).toEqual([{ pane_id: PANE, binding: "first", model: "sonnet" }, { pane_id: PANE, binding: "next", effort: "low" }]);
   });
 
   it.each([
@@ -404,11 +443,20 @@ describe("the composer's model switch", () => {
   });
 
   it.each([
-    ["above a pill low on the screen", 800, { bottom: "104px", top: "" }],
-    ["below a pill high on it", 40, { top: "78px", bottom: "" }],
-  ] as const)("hangs from the pill's edge, %s", async (_name, y, edge) => {
+    ["above a pill low on the screen", 800, "top"],
+    ["below a pill high on it", 40, "bottom"],
+  ] as const)("hangs from the pill's edge, %s", async (_name, y, expectedSide) => {
     await open(new page.window.DOMRect(1000, y, 100, 34));
-    expect(edges()).toEqual(edge);
+    expect(side()).toBe(expectedSide);
+  });
+
+  it("closes the portaled popover immediately when PaneShownContext hides its pane", async () => {
+    await page.render(<PaneShownContext.Provider value={true}><SettingsProvider><Pill kind="claude" status="idle" /></SettingsProvider></PaneShownContext.Provider>);
+    await until(() => switches() === 1);
+    await press(pill());
+    await until(() => menu() !== null);
+    await page.render(<PaneShownContext.Provider value={false}><SettingsProvider><Pill kind="claude" status="idle" /></SettingsProvider></PaneShownContext.Provider>);
+    expect(menu()).toBeNull();
   });
 
   it("says so in the panel where the first read failed, and reads again on Try again", async () => {

@@ -8,23 +8,21 @@ import { parsePatchFiles } from "@pierre/diffs";
 import type { ApiError, RepoBranchComparison, RepoDiffFileList, RepoDiffFilePatch, RepoDiffRefs } from "../../../../packages/protocol/protocol.ts";
 import { DeviceStore } from "../access/devices.ts";
 import { createServer } from "../../index.ts";
-import { REPO_DIFF_CONTEXT_LINES, REPO_DIFF_MAX_FILES, REPO_DIFF_MAX_LIST_BYTES, REPO_DIFF_MAX_PATCH_BYTES, REPO_DIFF_MAX_REFS, repoDiffFile, repoDiffFiles, repoDiffRefs } from "./repo-diff.ts";
-
-process.env["GIT_CONFIG_GLOBAL"] = "/dev/null";
-process.env["GIT_CONFIG_NOSYSTEM"] = "1";
+import { REPO_DIFF_CONTEXT_LINES, REPO_DIFF_MAX_FILES, REPO_DIFF_MAX_LIST_BYTES, REPO_DIFF_MAX_PATCH_BYTES, REPO_DIFF_MAX_REFS, clearRepoDiffCache, repoDiffFile, repoDiffFiles, repoDiffRefs } from "./repo-diff.ts";
+import { testGitEnv } from "../../../../scripts/test-git.ts";
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "herdr-repo-diff-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 function git(cwd: string, ...args: string[]): string {
-  const result = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-C", cwd, ...args], { env: testGitEnv(), stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString()}`);
   return result.stdout.toString();
 }
 
 /** `git update-ref --stdin`: many refs made or dropped in one process. */
 function updateRefs(cwd: string, commands: string[]): void {
-  const result = Bun.spawnSync(["git", "-C", cwd, "update-ref", "--stdin"], { stdin: Buffer.from(`${commands.join("\n")}\n`), stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync(["git", "-C", cwd, "update-ref", "--stdin"], { env: testGitEnv(), stdin: Buffer.from(`${commands.join("\n")}\n`), stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) throw new Error(`git update-ref --stdin failed: ${result.stderr.toString()}`);
 }
 
@@ -47,7 +45,7 @@ async function withEnvironment<T>(name: string, value: string, body: () => Promi
     else process.env[name] = inherited;
   }
 }
-const parsed = (patch: string | null) => parsePatchFiles(patch ?? "", undefined, true).flatMap((entry) => entry.files);
+const parsed = (patch: string | null) => parsePatchFiles(patch ?? "", { throwOnError: true }).flatMap((entry) => entry.files);
 
 const UNICODE = "dir with space/ünï 文件.txt";
 
@@ -129,6 +127,30 @@ describe("workspace and staged changes", () => {
     expect(answer.file.path).toBe(UNICODE);
     expect(answer.patch).toStartWith(`diff --git a/${UNICODE} b/${UNICODE}\n`);
     expect(parsed(answer.patch).map((file) => [file.name, file.deletionLines, file.additionLines])).toEqual([[UNICODE, ["eins\n"], ["zwei\n"]]]);
+  });
+
+  it("uses Git's binary classification for an empty untracked file", async () => {
+    const dir = repository("empty-binary-attribute");
+    writeFileSync(join(dir, ".gitattributes"), "*.dat -diff\n");
+    for (const path of ["empty.dat", "empty.txt"]) writeFileSync(join(dir, path), "");
+    expect(await repoDiffFile(dir, query({ path: "empty.dat" }))).toMatchObject({
+      file: { binary: true }, patch: null, unavailable: "binary",
+    });
+    expect(await repoDiffFile(dir, query({ path: "empty.txt" }))).toMatchObject({
+      file: { binary: false }, patch: expect.stringContaining("new file mode"), unavailable: null,
+    });
+  });
+
+  it("honors Git's binary attribute for untracked files with printable contents", async () => {
+    const root = repository("untracked-attributes");
+    writeFileSync(join(root, ".gitattributes"), "*.dat -diff\n");
+    writeFileSync(join(root, "sample.dat"), "printable data\n");
+    writeFileSync(join(root, "sample.txt"), "Binary files /dev/null and b/sample.txt differ\n");
+    expect(await repoDiffFile(root, query({ path: "sample.dat" }))).toMatchObject({
+      file: { status: "untracked", binary: true }, unavailable: "binary", patch: null, truncated: false,
+    });
+    const text = await repoDiffFile(root, query({ path: "sample.txt" }));
+    expect(parsed(text.patch)[0]?.additionLines).toEqual(["Binary files /dev/null and b/sample.txt differ\n"]);
   });
 
   it("says a binary file is binary instead of sending a patch, tracked or not", async () => {
@@ -523,7 +545,7 @@ describe("a branch against a base", () => {
     const h1 = git(repoA, "rev-parse", "HEAD").trim();
 
     const repoB = join(scratch, "symlink-race-b");
-    expect(Bun.spawnSync(["git", "clone", "-q", repoA, repoB]).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "clone", "-q", repoA, repoB], { env: testGitEnv() }).exitCode).toBe(0);
     expect(git(repoB, "rev-parse", "HEAD").trim()).toBe(h1);
 
     const link = join(scratch, "symlink-race-link");
@@ -695,7 +717,7 @@ exec git "$@"
     const calls = readFileSync(log, "utf8").trim().split("\n");
     expect(calls.length).toBeGreaterThan(5);
     const commands = calls.map((call) => /-C \S+ (\S+)/.exec(call)?.[1] ?? call);
-    expect(new Set(commands)).toEqual(new Set(["rev-parse", "symbolic-ref", "merge-base", "diff", "ls-files", "for-each-ref"]));
+    expect(new Set(commands)).toEqual(new Set(["rev-parse", "merge-base", "diff", "ls-files", "for-each-ref"]));
     expect(git(root, "status", "--porcelain")).toBe(" D gone.txt\nR  moved-from.txt -> moved-to.txt\n M shared.txt\n?? untracked.bin\n?? untracked.txt\n");
   });
 });
@@ -745,7 +767,7 @@ describe("repositories in an unusual state", () => {
     git(root, "checkout", "-q", "main");
     writeFileSync(join(root, "c.txt"), "main\n");
     git(root, "commit", "-q", "-a", "-m", "main");
-    expect(Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-C", root, "merge", "side"], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(1);
+    expect(Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-C", root, "merge", "side"], { env: testGitEnv(), stdout: "ignore", stderr: "ignore" }).exitCode).toBe(1);
     expect((await repoDiffFiles(root, query())).files).toEqual([{ path: "c.txt", old_path: null, status: "unmerged", additions: null, deletions: null, binary: null, revision: expect.any(String) }]);
     expect(await repoDiffFile(root, query({ path: "c.txt" }))).toMatchObject({ patch: null, unavailable: "unmerged", truncated: false });
   });
@@ -972,6 +994,57 @@ describe("GET /api/workspace/diff/*", () => {
       const response = await fetch(`${base}/api/${path}?${directory()}&path=a.txt`, { headers: { cookie: watchCookie } });
       expect([path, response.status]).toEqual([path, 403]);
       expect((await response.json() as ApiError).error.code).toBe("read_only");
+    }
+  });
+});
+
+describe("repo-diff caching and spawn reduction", () => {
+  it("uses combined --raw --numstat, 0-spawn repositoryOf, and serves cached diff/refs with 0 git spawns", async () => {
+    const repo = repository("cache-perf");
+    writeFileSync(join(repo, "a.txt"), "one\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "first");
+    writeFileSync(join(repo, "a.txt"), "two\n");
+    // Backdate mtimes slightly so coarse-tick guard allows caching.
+    const past = (Date.now() - 1_000) / 1_000;
+    utimesSync(join(repo, "a.txt"), past, past);
+    utimesSync(repo, past, past);
+
+    clearRepoDiffCache();
+    const spawnSpy = spyOn(Bun, "spawn");
+    const gitCalls = () => (spawnSpy.mock.calls as unknown as [string[]][]).filter(([argv]) => argv[0] === "git");
+    try {
+      // Cold workspace diff: 0 spawns for repositoryOf + 1 combined diff + 1 ls-files = 2 spawns (down from 6).
+      const first = await repoDiffFiles(repo, query());
+      expect(first.files.map((f) => [f.path, f.additions, f.deletions])).toEqual([["a.txt", 1, 1]]);
+      expect(gitCalls()).toHaveLength(2);
+
+      // Repeat switch: 0 git spawns!
+      const second = await repoDiffFiles(repo, query());
+      expect(second).toEqual(first);
+      expect(gitCalls()).toHaveLength(2);
+
+      // File edit invalidates workspace diff cache immediately.
+      writeFileSync(join(repo, "a.txt"), "two\nthree\n");
+      const edited = await repoDiffFiles(repo, query());
+      expect(edited.files[0]?.additions).toBe(2);
+      expect(gitCalls()).toHaveLength(4);
+
+      // Cold refs: 1 for-each-ref spawn; repeat: 0 spawns; update-ref invalidates immediately.
+      const beforeRefs = gitCalls().length;
+      const refs1 = await repoDiffRefs(repo);
+      expect(gitCalls().length - beforeRefs).toBe(1);
+      const refs2 = await repoDiffRefs(repo);
+      expect(refs2).toEqual(refs1);
+      expect(gitCalls().length - beforeRefs).toBe(1);
+
+      git(repo, "branch", "new-branch");
+      const refs3 = await repoDiffRefs(repo);
+      expect(refs3.refs.map((r) => r.name)).toContain("refs/heads/new-branch");
+      expect(gitCalls().length - beforeRefs).toBe(2);
+    } finally {
+      spawnSpy.mockRestore();
+      clearRepoDiffCache();
     }
   });
 });

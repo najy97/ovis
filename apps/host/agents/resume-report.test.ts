@@ -1,12 +1,20 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
-import { codexResumeArgv } from "../approvals/codex.ts";
-import { claudeResumeArgv } from "./claude/claude-store.ts";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { codexResumeArgv } from "../approvals/codex-server-wire.ts";
+import * as herdr from "../herdr/client.ts";
+import { agyVisit } from "./agy/agy-store.ts";
+import { claudeResumeArgv } from "./claude/claude-argv.ts";
 import type { Terminal } from "../../../packages/hc/hc-api.generated.ts";
-import { agentResume, type FrontedTerminal, type ResumeProcesses, resumeReport, ResumeReports } from "./resume-report.ts";
+import { agentResume, agyResumeArgv, type FrontedTerminal, type ResumeProcesses, resumeReport, ResumeReports } from "./resume-report.ts";
 
 const SESSION = "5f3c1a2e-8b44-4d0e-9a51-2c8e6f0b1d77";
 const THREAD = "019a7c2e-1b2c-7d3e-8f40-5a6b7c8d9e0f";
+const AGY = "edf7f0db-8d25-4745-b387-4fe21d8b1d2a";
+/** the store folder agy 1.5.30 keeps this user's conversations in */
+const AGY_HOME = join(homedir(), ".gemini", "antigravity-cli");
 const TOKEN = "c2f56357bb1e8066364893769045aa00";
 
 /** the body and mac of a sequence, as a terminal checks it: SHA-256 of the body, ":" and the token */
@@ -103,8 +111,8 @@ function terminal(address: string, pid: number, front: { pid: number; argv: stri
 
 describe("agentResume", () => {
   const claudeFront = terminal("t1", 10, { pid: 11, argv: ["claude", "--model", "opus"] }) as FrontedTerminal;
-  const codexFront = terminal("t2", 20, { pid: 21, argv: ["codex", "-m", "gpt-6"] }) as FrontedTerminal;
-  const read = { claude: async () => SESSION, codex: async () => THREAD };
+  const codexFront = terminal("t2", 20, { pid: 21, argv: ["codex", "--remote", "unix:///tmp/ovis-codex-x/codex.sock", "-m", "gpt-6"] }) as FrontedTerminal;
+  const read = { claude: async () => SESSION, codex: async () => THREAD, agy: async () => ({ conversation: AGY, root: AGY_HOME }) };
 
   it("opens the conversation each agent shows now", async () => {
     expect(await agentResume(claudeFront, null, read)).toEqual({ key: `claude:${SESSION}`, argv: ["claude", "--model", "opus", "--resume", SESSION] });
@@ -112,6 +120,14 @@ describe("agentResume", () => {
     // macOS's native build: its version as the name, "Claude" as its title
     const native = { ...claudeFront, foreground: { ...claudeFront.foreground, name: "2.1.999", argv: ["Claude"] } };
     expect(await agentResume(native, null, read)).toEqual({ key: `claude:${SESSION}`, argv: ["claude", "--resume", SESSION] });
+  });
+
+  it("leaves local Codex in charge of its own OSC 7577 report, even when Ovis knows a thread", async () => {
+    for (const argv of [["codex"], ["codex", "-m", "gpt-6"], ["codex", "resume", THREAD], ["codex", "--no-daemon"], ["node", "codex.js", "--", "--remote"]]) {
+      const front = terminal("t2", 20, { pid: 21, argv }) as FrontedTerminal;
+      expect(await agentResume(front, null, read), argv.join(" ")).toBeNull();
+    }
+    expect(await agentResume(codexFront, null, { ...read, codex: async () => null })).toBe("unknown");
   });
 
   it("carries a store the process names in its own environment, which the terminal brought back may not have", async () => {
@@ -130,10 +146,138 @@ describe("agentResume", () => {
     expect(await agentResume(terminal("t4", 40, { pid: 41, argv: ["claude", "-p", "hi"] }) as FrontedTerminal, null, read)).toBe("unknown");
     expect(await agentResume(terminal("t3", 30, { pid: 31, argv: ["omo"] }) as FrontedTerminal, null, read)).toBeNull();
   });
+
+  it("reopens an Agy on the conversation its store shows, not the one its command line began on", async () => {
+    const begun = terminal("t5", 50, { pid: 51, argv: ["agy", "--conversation", "7105539f-e2c3-47b0-956b-88cf412d7326"] }) as FrontedTerminal;
+    expect(await agentResume(begun, null, read)).toEqual({ key: `agy:${AGY}`, argv: ["agy", "--conversation", AGY] });
+    expect(await agentResume(terminal("t6", 60, { pid: 61, argv: ["agy"] }) as FrontedTerminal, null, read)).toEqual({ key: `agy:${AGY}`, argv: ["agy", "--conversation", AGY] });
+    // nothing sent in it yet (no store held), or a one-shot run: no conversation to come back to
+    expect(await agentResume(terminal("t6", 60, { pid: 61, argv: ["agy"] }) as FrontedTerminal, null, { ...read, agy: async () => null })).toBe("unknown");
+    expect(await agentResume(terminal("t7", 70, { pid: 71, argv: ["agy", "-p", "hi"] }) as FrontedTerminal, null, read)).toBe("unknown");
+    for (const argv of [["agy", "--print=hi"], ["agy", "--prompt=hi"], ["agy", "--print", "hi"], ["agy", "--prompt", "hi"], ["agy", "-phi"]]) {
+      expect([argv.join(" "), await agentResume(terminal("t7", 70, { pid: 71, argv }) as FrontedTerminal, null, read)]).toEqual([argv.join(" "), "unknown"]);
+    }
+    // an option that only begins like one is not a one-shot run; an option it does not know withholds the resume
+    expect(await agentResume(terminal("t8", 80, { pid: 81, argv: ["agy", "--project", "p1"] }) as FrontedTerminal, null, read)).toEqual({ key: `agy:${AGY}`, argv: ["agy", "--project", "p1", "--conversation", AGY] });
+    expect(await agentResume(terminal("t8", 80, { pid: 81, argv: ["agy", "--printer-friendly"] }) as FrontedTerminal, null, read)).toBe("unknown");
+  });
+
+  it("carries the options Agy ran with that mean the same again, and drops the conversation and prompt it began on", () => {
+    const there = () => true;
+    expect(agyResumeArgv(["agy", "--sandbox", "--mode", "plan", "--model", "gemini-4", "--effort=high", "--agent", "coder", "--project", "p1",
+      "--add-dir", "/w/docs", "--settings", "/home/u/agy-settings.json", "--log-file=/tmp/agy.log", "-r", "old", "-c"], AGY, there))
+      .toEqual(["agy", "--sandbox", "--mode", "plan", "--model", "gemini-4", "--effort", "high", "--agent", "coder", "--project", "p1",
+        "--add-dir", "/w/docs", "--settings", "/home/u/agy-settings.json", "--log-file", "/tmp/agy.log", "--conversation", AGY]);
+    // Go's flag forms: one dash or two, a value after = or as the next word, a boolean set explicitly
+    expect(agyResumeArgv(["/opt/agy/bin/agy", "-sandbox=true", "-mode=auto", "-settings", "/home/u/agy.json"], AGY, there))
+      .toEqual(["/opt/agy/bin/agy", "--sandbox=true", "--mode", "auto", "--settings", "/home/u/agy.json", "--conversation", AGY]);
+    // the initial prompt was sent already: it is not sent again
+    expect(agyResumeArgv(["agy", "-i", "fix the failing test", "--mode", "accept-edits", "--resume=old", "--continue"], AGY)).toEqual(["agy", "--mode", "accept-edits", "--conversation", AGY]);
+  });
+
+  it("withholds the resume where an option cannot be carried as it ran", () => {
+    for (const argv of [
+      ["agy", "--remote-agent"], ["agy", "--remote-agent", "--project", "remote-p"], ["agy", "--remote-control"], ["agy", "--new-project"],
+      ["agy", "--add-dir", "docs"], ["agy", "--settings", "settings.json"], ["agy", "--log-file", "agy.log"],
+      // inline settings would be held whole in the report; permissions skipped would come back with no one there
+      ["agy", "--settings", "{\"theme\":\"dark\"}"], ["agy", "--settings={}"], ["agy", "--dangerously-skip-permissions"], ["agy", "-dangerously-skip-permissions=true"],
+      ["agy", "--mode", "yolo"], ["agy", "--effort", "extreme"], ["agy", "--model", "--sandbox"], ["agy", "--model"],
+      ["agy", "--output-format", "json"], ["agy", "--input-format=stream-json"], ["agy", "--json-schema", "{}"],
+      ["agy", "--sandbox=maybe"], ["agy", "--unknown-flag"], ["agy", "hello"], ["agy", "--", "hello"],
+    ]) expect([argv.join(" "), agyResumeArgv(argv, AGY)]).toEqual([argv.join(" "), null]);
+  });
+
+  it("reads a boolean set with = as Go's flag package does, and keeps it as true or false", () => {
+    // strconv.ParseBool's spellings: agy 1.5.30 starts with each of them, and refuses any other
+    expect(agyResumeArgv(["agy", "--sandbox=1", "-c=T"], AGY)).toEqual(["agy", "--sandbox=true", "--conversation", AGY]);
+    expect(agyResumeArgv(["agy", "-sandbox=FALSE", "--continue=0"], AGY)).toEqual(["agy", "--sandbox=false", "--conversation", AGY]);
+    for (const argv of [["agy", "--sandbox=tRuE"], ["agy", "--sandbox="], ["agy", "-c=yes"]]) expect(agyResumeArgv(argv, AGY), argv.join(" ")).toBeNull();
+  });
+
+  it("withholds the resume where an option's value word reads as an option, an empty value hc's argv left out", () => {
+    // `agy -i '' --sandbox` as hc lists it: --sandbox would be read as the prompt, and dropped with it
+    for (const argv of [["agy", "-i", "--sandbox"], ["agy", "--conversation", "--sandbox"], ["agy", "-r", "-c", "--mode", "plan"], ["agy", "--prompt-interactive", "-"]]) {
+      expect(agyResumeArgv(argv, AGY), argv.join(" ")).toBeNull();
+    }
+    // a value given after = is that value, whatever it begins with
+    expect(agyResumeArgv(["agy", "-i=-v please", "--sandbox"], AGY)).toEqual(["agy", "--sandbox", "--conversation", AGY]);
+  });
+
+  it("opens a conversation only by its id", () => {
+    for (const conversation of ["", "latest", "--dangerously-skip-permissions", `${AGY} --sandbox`, `../${AGY}`]) {
+      expect(agyResumeArgv(["agy"], conversation), conversation).toBeNull();
+    }
+  });
+
+  it("withholds the resume where its settings are no file of their own now, without which agy 1.5.30 would not start", async () => {
+    expect(agyResumeArgv(["agy", "--settings", "/gone/agy.json", "--mode", "plan"], AGY, (path) => !path.startsWith("/gone/"))).toBeNull();
+    expect(agyResumeArgv(["agy", "--settings=/gone/agy.json"], AGY, (path) => !path.startsWith("/gone/"))).toBeNull();
+    const gone = terminal("t9", 90, { pid: 91, argv: ["agy", "--settings", "/nonexistent-ovis-6702/agy.json"] }) as FrontedTerminal;
+    expect(await agentResume(gone, null, read)).toBe("unknown");
+    // `--settings <(...)`: a descriptor of the process's own, which this server may hold a file of its own at
+    for (const path of ["/dev/fd/63", "/proc/self/fd/4", "/proc/4242/fd/4", "/dev/stdin", "/tmp/../proc/self/fd/4", "//dev/fd/63", "/./dev/stdin"]) {
+      expect(agyResumeArgv(["agy", "--settings", path], AGY, () => true), path).toBeNull();
+      expect(agyResumeArgv(["agy", `--settings=${path}`], AGY, () => true), path).toBeNull();
+    }
+    // a regular file only, through any links
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "ovis-agy-settings-")));
+    try {
+      writeFileSync(join(dir, "agy.json"), "{}");
+      expect(agyResumeArgv(["agy", "--settings", join(dir, "agy.json")], AGY)).toEqual(["agy", "--settings", join(dir, "agy.json"), "--conversation", AGY]);
+      expect(agyResumeArgv(["agy", "--settings", dir], AGY)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reopens only a conversation kept in this user's own store, the one the agy it starts opens", async () => {
+    const front = terminal("t9", 90, { pid: 91, argv: ["agy", "--mode", "plan"] }) as FrontedTerminal;
+    const at = (root: string) => ({ ...read, agy: async () => ({ conversation: AGY, root }) });
+    expect(await agentResume(front, null, at(AGY_HOME))).toEqual({ key: `agy:${AGY}`, argv: ["agy", "--mode", "plan", "--conversation", AGY] });
+    // an Agy started with a HOME of its own; ANTIGRAVITY_APP_DATA_DIR does not move agy 1.5.30's store, so nothing carries it
+    for (const root of ["/profiles/agy", "/home/other/.gemini/antigravity-cli", "relative/.gemini/antigravity-cli"]) {
+      expect(await agentResume(front, null, at(root)), root).toBe("unknown");
+    }
+    expect(await agentResume(front, null, at("/profiles/u/.gemini/antigravity-cli"), "/profiles/u"))
+      .toEqual({ key: `agy:${AGY}`, argv: ["agy", "--mode", "plan", "--conversation", AGY] });
+  });
+});
+
+describe("agentResume on an Agy's own lock", () => {
+  it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("reads the conversation the Agy in front holds without starting a Chat visit, in its user's store only", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "ovis-agy-resume-")));
+    const root = join(home, ".gemini", "antigravity-cli");
+    const lock = join(root, "presence", `${AGY}.lock`);
+    mkdirSync(join(root, "presence"), { recursive: true });
+    writeFileSync(lock, "");
+    // a stand-in Agy: holds the conversation's lock as agy does, for as long as it runs
+    const guard = join(import.meta.dir, "..", "platform", "owner-guard.ts");
+    const script = `require(${JSON.stringify(guard)}).holdForLife(${JSON.stringify(lock)}, "exclusive"); process.stdout.write("up\\n"); setInterval(() => {}, 1 << 30);`;
+    const agy = Bun.spawn([process.execPath, "-e", script], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const argv = ["agy", "--mode", "plan"];
+    const asked = spyOn(herdr, "paneProcessInfo").mockImplementation(async () => ({ pane_id: "agy-term", foreground_processes: [{ pid: agy.pid, name: "agy", argv }] }));
+    try {
+      expect(new TextDecoder().decode((await agy.stdout.getReader().read()).value)).toBe("up\n");
+      const front = terminal("agy-term", 1, { pid: agy.pid, argv }) as FrontedTerminal;
+      const resume = await agentResume(front, null, undefined, home);
+      // a look for a report is no visit: a send Chat waits on in this pane is not turned away by it
+      expect(agyVisit("agy-term")).toBeUndefined();
+      expect(resume).toEqual({ key: `agy:${AGY}`, argv: [...argv, "--conversation", AGY] });
+      expect(asked).toHaveBeenCalled();
+      // the same lock, seen by a user whose own store is elsewhere; another process in front of the terminal now
+      expect(await agentResume(front, null, undefined, join(home, "other"))).toBe("unknown");
+      expect(await agentResume({ ...front, foreground: { ...front.foreground, pid: process.pid } }, null, undefined, home)).toBe("unknown");
+    } finally {
+      asked.mockRestore();
+      agy.kill();
+      await agy.exited;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ResumeReports", () => {
-  function setup(version: string, listed: Terminal[]) {
+  function setup(version: string, listed: Terminal[], resumeOf?: typeof agentResume) {
     let terminals = listed;
     const writes: { tty: string; pid: string; argv?: string[]; clear?: string }[] = [];
     const ttys = new Map<number, string>([[10, "/dev/pts/1"], [11, "/dev/pts/1"], [12, "/dev/pts/1"], [20, "/dev/pts/2"], [21, "/dev/pts/2"], [30, "/dev/pts/3"], [31, "/dev/pts/9"]]);
@@ -153,7 +297,7 @@ describe("ResumeReports", () => {
         hello: async () => ({ version, core: { id: "c", name: "pc" }, methods: [], features: [] }),
         call: (async (method: string, params: { terminal?: string }) => method === "terminal.get" ? terminals.find((one) => one.address === params.terminal) : { terminals }) as never,
       },
-      resumeOf: async (found) => sessions[found.address] === "?" ? "unknown" : sessions[found.address] ? { key: sessions[found.address]!, argv: ["claude", "--resume", sessions[found.address]!] } : null,
+      resumeOf: resumeOf ?? (async (found) => sessions[found.address] === "?" ? "unknown" : sessions[found.address] ? { key: sessions[found.address]!, argv: ["claude", "--resume", sessions[found.address]!] } : null),
       processes,
       now: () => 1796217040_000,
     });
@@ -161,6 +305,17 @@ describe("ResumeReports", () => {
   }
   const t1 = terminal("t1", 10, { pid: 11, argv: ["claude"] });
   const t2 = terminal("t2", 20, { pid: 21, argv: ["claude"] });
+
+  it("does not clear a native Codex report on startup or /new when the daemon owns the rollout", async () => {
+    const local = terminal("t1", 10, { pid: 11, argv: ["codex", "resume", THREAD] });
+    const privateTui = terminal("t2", 20, { pid: 21, argv: ["codex", "--remote", "unix:///tmp/ovis-codex-x/codex.sock"] });
+    const { reports, writes } = setup("0.1.23", [local, privateTui], (front, env) => agentResume(front, env, {
+      claude: async () => null, codex: async () => null, agy: async () => null,
+    }));
+    await reports.sweep();
+    await reports.sweep();
+    expect(writes).toEqual([{ tty: "/dev/pts/2", pid: "21", clear: "1" }]);
+  });
 
   it("reports into the agent's own terminal once, and again when its conversation or process changes", async () => {
     const { reports, writes, show, list } = setup("0.1.23", [t1]);
@@ -229,8 +384,21 @@ describe("ResumeReports", () => {
     const { reports, writes, show } = setup("0.1.23", [t1]);
     show({ t1: "a" });
     const sweeping = reports.sweep();
-    reports.stop();
+    void reports.stop();
     await sweeping;
     expect(writes).toEqual([]);
+  });
+
+  it("says nothing of a sweep that fails once it was stopped: its server is ending, and the failure is the line's going", async () => {
+    const { reports, list } = setup("0.1.23", [t1]);
+    list(null as never);
+    const warned: unknown[] = [];
+    const warn = spyOn(console, "warn").mockImplementation((...args: unknown[]) => { warned.push(args); });
+    try {
+      const sweeping = reports.sweep();
+      void reports.stop();
+      await sweeping;
+    } finally { warn.mockRestore(); }
+    expect(warned).toEqual([]);
   });
 });

@@ -1,12 +1,16 @@
 # Moving herdr's session to herdr-core
 
-Settings > About offers "Move everything to herdr-core" on a PC whose Ovis serves herdr's TUI, has
-herdr-core, can switch its runtime (Linux and macOS, started by Ovis's launcher) and has no Herdr app
-installed (the app arranges a core in a document Ovis never writes). It moves all of herdr's session
-or nothing.
+In Settings > Runtime, the herdr-core row's button reads "Move…" on a PC whose Ovis serves herdr's
+TUI, has herdr-core, can switch its runtime (Linux and macOS, started by Ovis's launcher) and has no
+Herdr app installed (the app arranges a core in a document Ovis never writes). It opens "Move
+everything to herdr-core", which moves all of herdr's session or nothing. The plan there also offers
+"Switch the view only, without moving": the plain runtime switch, which leaves the work in herdr.
+Where no move is offered but the runtime can still switch, the row offers that plain switch as "Use this".
+The row has no button when the runtime cannot switch (`OVIS_RUNTIME` in the server's environment, the
+desktop app, a server not started by the launcher) or when herdr-core is already in use.
 
-On such a PC without herdr-core (Linux and macOS, x64 and arm64), the row reads "Install herdr-core
-and move everything" instead. Its button installs the herdr-core pinned in
+On such a PC without herdr-core (Linux and macOS, x64 and arm64), the herdr-core row's button reads
+"Install and move…" instead. It installs the herdr-core pinned in
 `apps/host/herdr-core/install.ts` into `~/.local/bin/herdr-core` (with `hc` linked beside it when no
 `hc` exists), without sudo, and checks the download against its pinned SHA-256 first. A `herdr-core`
 already in `~/.local/bin` is never replaced, and a failed install leaves the folder as it was.
@@ -20,6 +24,8 @@ herdr's TUI and its config are not touched. Nothing moves until "Move everything
 | Splits and their ratios | the same tree, rebuilt from herdr's `split_<n>_<path>` ids |
 | An idle Claude Code whose input box reads empty, its conversation in this PC's stores | ended by Ovis, reopened on that conversation (the commands Earlier sessions uses) |
 | An idle Claude Code whose conversation cannot be told | ended by Ovis, started new in the same folder |
+| An idle Agy or OmO with an empty input box and a verified conversation in this PC's history | reopened on that conversation after the move checks that the new process holds it |
+| A new Agy or OmO with an empty input box and no saved conversation | started fresh in the same folder |
 | An agent the person ended (the pane still names its conversation) | reopened on that conversation; nothing is typed |
 | A shell with nothing running in front | a new shell in the same folder |
 
@@ -28,12 +34,11 @@ One conversation reopens in one pane only.
 
 ## What makes it wait
 
-An agent at work, waiting for an answer, or with a message Ovis still holds for it; a shell whose
-foreground process is not the shell (or whose processes herdr cannot tell): the move waits and goes
-by itself once none is left, until it is cancelled. Any other agent, one with text typed in its
-input line, or one Ovis has no exit command for, waits for the person to end it: Ovis cannot read
-those input lines, and its exit command, sent as a message, would send what is typed there. Once
-the person ends it, its conversation reopens on herdr-core.
+Ovis waits for running commands, active turns, unanswered questions and queued messages.
+For Agy and OmO, it also checks the agent's own records for background work. If Ovis cannot
+verify the current conversation, its tasks or the input box, it leaves the agent open.
+Save or clear any draft before trying again. If you end an agent yourself, Ovis can reopen its
+conversation only if herdr still reports it and **Earlier sessions** can find it.
 
 While it waits, the dialog lets the person end a shell's command: **End** sends Ctrl+C, **Force
 end** sends SIGTERM to the pane's foreground process group, and **End all and move now** sends
@@ -47,12 +52,15 @@ Agents are never ended from the wait: their row opens the agent's pane, where th
 
 ## How it runs
 
-1. Each agent Ovis ends is sent its own exit command (`/exit`, through herdr's agent.prompt) only
-   while herdr still says it is idle and its input box reads empty, and must be gone within 10 s. If it takes work instead, nothing
-   more is typed into it and the move rolls back.
+1. Ovis checks the input box and the agent again before sending the exit command. It asks herdr
+   to send `/exit` to Claude Code or Agy. For OmO it types `/quit` and checks the command and
+   session again before pressing Enter. If the agent takes work or stays open for more than
+   10 seconds, the move rolls back.
 2. Everything is built on herdr-core through an adapter of the move's own, on a socket in the state
    folder, while the server still serves herdr. Every terminal it starts carries `ovis.move=<id>`.
-3. The agents start there; then the runtime switches to herdr-core.
+3. The agents start there. Before switching runtimes, Ovis checks that each resumed Agy or
+   OmO process holds the expected conversation in the same store. If it cannot confirm the
+   conversation, it rolls back.
 
 herdr is never closed or changed. On any failure before the switch is taken, every terminal labeled
 with the move is ended, then each agent ended in herdr starts again in its own pane on its own
@@ -60,9 +68,59 @@ conversation, unless the pane has an agent again or the conversation runs elsewh
 names those). Each step is written to `runtime-move-<port>.json` in the state folder before it is
 taken; a server that stops mid-move leaves the move `interrupted`, and nothing is retried by itself.
 
+Before it starts an agent on herdr-core, the move records the terminal it starts it in. An interrupted
+move's result lists each agent by what the core it went to lists of that terminal, read straight over
+the core's socket: still running there (that agent's own program in front), ended (no terminal at that
+address, or it finished), or unknown (no answer, no recorded terminal, another move's label there, a
+shell or anything else in front: an agent suspended in the background looks like a shell). Another
+terminal naming the same conversation is not counted. An ended agent the move had ended in herdr can
+be reopened in its own pane once, with one click that names the move and the agents shown: only when
+its pane is a plain shell and no herdr pane names its conversation (what a launch's live-pane check
+refuses), only from a server that serves herdr on the very socket the move came from (its real path),
+under that session's move lock, and claimed in the journal before the start (`apps/host/services/machines/runtime-move-reopen.ts`).
+A start whose answer was lost is listed apart, for the person to check that pane first.
+
+After an interruption, use **Earlier sessions** to reopen OmO once its copy on herdr-core has ended.
+Ovis cannot target the recorded herdr socket with OmO's shell launcher, so it leaves this step to you.
+
+The journal has one lock, `flock(2)` on `runtime-move-<port>.journal.lock` beside it (`apps/host/services/machines/runtime-move-journal.ts`),
+so servers that reach the state folder by another path or from another namespace still share it.
+A move holds it from its first save to its outcome, and a reopen while it runs, so a journal whose lock
+is held belongs to a live writer: nothing settles it, sets it aside or starts a move over it, and other
+servers show a move in progress. The kernel frees it when that server dies, and the next server to read
+the journal settles it, an idle one included. Setting a result aside takes the lock and names the move
+it showed (a DELETE carries that journal id); another move there now is looked at again, never set aside.
+A new move sets the last result aside only once its plan and the earlier-terminal check hold. A journal that cannot be read is kept and shown
+as a result; a new move sets it aside, never deleted.
+Settings > Runtime keeps the result reachable while an earlier move's terminals still run there.
+
 To go back after a move, switch the runtime to herdr in Settings: herdr's workspaces, tabs and
 shells are where they were, but the agents the move ended there stay ended (their conversations
 run on herdr-core); end those on herdr-core first, then reopen them in herdr from Earlier sessions.
+
+## Bringing herdr's work into the desktop app
+
+The desktop app's server always serves its own herdr-core and never switches. When herdr's own socket is
+on the PC (`herdr.sock` in herdr's config folder or `~/.config/herdr`; never `HERDR_SOCKET`, which there
+names the app's adapter), the same move runs as an import: the plan is read from that herdr, everything
+is built on the app's core, and there is no switch at the end. Settings > Runtime offers it on the herdr
+TUI row as "Bring in…", and the app's own window suggests it once, as the move is suggested elsewhere.
+Not on Windows.
+
+The import only reads herdr. It types nothing there and ends nothing there: every agent waits for the
+person to close it in herdr, then reopens on its conversation in the app, and a running command waits
+for the person to end it in herdr (End, Force end and End all are not offered, and the server refuses
+them). A start pins the herdr its plan was read from (its socket's real path, behind any linked folder) together
+with that herdr's move lock, so an Ovis serving that herdr does not move it meanwhile; if discovery later
+resolves to another herdr, the wait is dropped and nothing is built. A herdr whose socket is still there
+but answers nothing offers no import, ends a waiting one (nothing is built yet, and its lock is let go of),
+and an interrupted one is still shown. A socket file that is itself a link is refused: an Ovis serving herdr
+by that name locks the link's folder, so the two locks would not exclude each other. The import builds only on the core the app's server has held since it
+started, never on one hc's settings name later, and none is started without one. Its journal is kept as
+`runtime-move-import.json`, so an import a crash interrupted is shown after the app comes back on another
+port, and while herdr is closed. A rollback that cannot confirm the app's copies are gone says so. The
+import's terminals on the app's core are the person's work from then on: they are never offered for
+ending, and a second import is refused while any of them runs.
 
 ## One move at a time
 

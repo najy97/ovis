@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PiBridgeModelState } from "../../../packages/protocol/pi-ask-bridge.ts";
 import type { PiForegroundBridge } from "../agents/pi/pi.ts";
-import { ModelChangeFailed } from "./model-control.ts";
+import { lockWindowsOwnerOnlyAcl } from "../platform/windows-private-acl.ts";
+import { ModelChangeFailed } from "../agents/common/model-control.ts";
 import { piModelControl } from "./pi-model.ts";
 
 const roots: string[] = [];
@@ -31,14 +33,26 @@ function bridge(answer: (request: Request, body: unknown) => Response | Promise<
   roots.push(root);
   const socket = join(root, "840.sock");
   const requests: unknown[] = [];
-  servers.push(Bun.serve({
-    unix: socket,
-    fetch: async (request) => {
-      const body = request.method === "POST" ? await request.json() : null;
-      requests.push(request.method === "POST" ? body : request.method);
-      return new URL(request.url).pathname === "/v2/model" ? await answer(request, body) : Response.json({ ok: false, error: "not_found" }, { status: 404 });
-    },
-  }));
+  const handle = async (request: Request) => {
+    const body = request.method === "POST" ? await request.json() : null;
+    requests.push(request.method === "POST" ? body : request.method);
+    return new URL(request.url).pathname === "/v2/model" ? await answer(request, body) : Response.json({ ok: false, error: "not_found" }, { status: 404 });
+  };
+  if (process.platform === "win32") {
+    lockWindowsOwnerOnlyAcl(root, "directory");
+    const token = randomBytes(32).toString("hex");
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => request.headers.get("authorization") === `Bearer ${token}`
+        ? handle(request)
+        : Response.json({ ok: false, error: "unauthorized" }, { status: 401 }),
+    });
+    writeFileSync(socket, `${JSON.stringify({ version: 1, pid: 840, port: server.port, token })}\n`);
+    servers.push(server);
+  } else {
+    servers.push(Bun.serve({ unix: socket, fetch: handle }));
+  }
   return { socket, requests };
 }
 
@@ -62,7 +76,7 @@ const failure = (promise: Promise<unknown>) => promise.then(() => null, (error: 
 let panes = 0;
 const pane = () => `pane-${++panes}`;
 
-describe.skipIf(process.platform === "win32")("pi model control", () => {
+describe("pi model control", () => {
   it("reads pi's offered models and the levels of its current one, as pi named them", async () => {
     const { socket } = bridge(() => Response.json(STATE));
 
@@ -232,10 +246,27 @@ describe.skipIf(process.platform === "win32")("pi model control", () => {
     const wrongPid = changing(() => ({ version: 2, pid: 841, ok: true, state: STATE }));
     expect(await failure((await read(piModelControl(pane(), target(wrongPid.socket)))).change({ effort: "high" })))
       .toEqual(new ModelChangeFailed("pi did not answer the change; check its terminal"));
+    // the line broke after the change went: it may have reached pi
+    const arrived = Promise.withResolvers<void>();
+    const silent = bridge((request) => {
+      if (request.method === "GET") return Response.json(STATE);
+      arrived.resolve();
+      return new Promise<Response>(() => {});
+    });
+    const control = await read(piModelControl(pane(), target(silent.socket)));
+    const changed = failure(control.change({ effort: "high" }));
+    await arrived.promise;
+    servers.splice(0).forEach((server) => server.stop(true));
+    expect(await changed).toEqual(new ModelChangeFailed("pi did not answer the change; check its terminal"));
+  });
+
+  it("sends nothing to an extension that stopped listening, and asks its gate for nothing", async () => {
     const gone = changing(() => ({ version: 2, pid: 840, ok: true, state: STATE }));
-    const control = await read(piModelControl(pane(), target(gone.socket)));
+    let asked = 0;
+    const control = await read(piModelControl(pane(), target(gone.socket), undefined, () => { asked++; return true; }));
     servers.splice(0).forEach((server) => server.stop(true));
     expect(await failure(control.change({ effort: "high" })))
-      .toEqual(new ModelChangeFailed("pi did not answer the change; check its terminal"));
+      .toEqual(new ModelChangeFailed("pi's extension could not be reached; nothing was sent"));
+    expect(asked).toBe(0);
   });
 });

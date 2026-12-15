@@ -10,14 +10,14 @@ import { accountDeviceId, exportAccountKey } from "../../../../../packages/crypt
 import { FakeAccountService } from "../../../../../packages/mux/account-service-fake.ts";
 import { importPublicKey } from "../../../../../packages/mux/relay-e2ee.ts";
 import type { RelayDevice } from "../relay/device.ts";
-import { MemoryDeviceStore } from "../relay/device.test.ts";
+import { MemoryDeviceStore } from "../relay/device.fixture.ts";
 import { newRecordId, signAccountRecord } from "../../../../../packages/crypto/account-records.ts";
 import { enrollOnPc, enrollPc, keepRemovals, linkThisDevice, rememberDevice, needsLink, pcAccountStatus, planEnroll } from "./join.ts";
 import { leaveAccount, removeFromAccount } from "./leave.ts";
 import { myPcs } from "./myPcs.ts";
-import { AccountService } from "./service.ts";
-import { memoryAccountStore } from "./store.ts";
-import type { AccountKey } from "./store.ts";
+import { AccountService } from "../../../../../packages/account/service.ts";
+import { memoryAccountStore } from "../../../../../packages/account/store.ts";
+import type { AccountKey } from "../../../../../packages/account/store.ts";
 
 const ACCOUNT = "acct_1";
 const SERVICE = "https://account.test";

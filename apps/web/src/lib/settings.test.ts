@@ -21,6 +21,7 @@ import { customRow, NO_CUSTOM_THEMES, readThemeFile, withTheme } from "./customT
 import { CUSTOM_ROWS_STORAGE_KEY, CUSTOM_THEMES_STORAGE_KEY } from "./themeBoot.ts";
 import { sanitizeSettings as oldSanitizeSettings, saveSettings as oldSaveSettings } from "./settings.legacy-fixture.ts";
 import { themeFor } from "./themeFor.ts";
+import { RENDERER_KEY } from "./ghostty/rendererPick.ts";
 import { readStoredAppearance, storedAppearance } from "./themeBoot.ts";
 
 describe("saved theme migration", () => {
@@ -172,9 +173,40 @@ describe("saved theme migration", () => {
     expect(loadSettings().keyBarItems).toEqual(KEY_BAR_LEAN_ITEMS);
   });
 
+  const previousLean: KeyBarItem[] = [
+    { type: "modifier", modifier: "ctrl" }, { type: "key", key: "Escape" }, { type: "key", key: "Tab" },
+    { type: "panel", panel: "arrows" }, { type: "panel", panel: "replies" }, { type: "panel", panel: "history" },
+    { type: "control", control: "paste" }, { type: "control", control: "attach" }, { type: "control", control: "send" },
+  ];
+
+  it("puts Input line on a previously saved Lean bar, leaving a custom bar set aside", () => {
+    const custom: KeyBarItem[] = [{ type: "key", key: "F5" }];
+    records.set(KEY_BAR_STORAGE_KEY, JSON.stringify({ items: previousLean, custom, history: true, controls: true, send: true }));
+    const loaded = loadSettings();
+    expect(loaded.keyBarItems).toContainEqual({ type: "control", control: "direct" });
+    expect(loaded.keyBarItems).toEqual(KEY_BAR_LEAN_ITEMS);
+    expect(loaded.keyBarCustomItems).toEqual(custom);
+  });
+
+  it("keeps a custom layout and an explicit removal of Input line, including after an older tab saves", () => {
+    const extra: KeyBarItem[] = [{ type: "key", key: "F5" }, ...previousLean];
+    const named = previousLean.map((item) => item.type === "key" && item.key === "Tab" ? { ...item, label: "Complete" } : item);
+    for (const items of [extra, named]) {
+      records.set(KEY_BAR_STORAGE_KEY, JSON.stringify({ items, custom: null, history: true, controls: true, send: true }));
+      expect(loadSettings().keyBarItems).toEqual(items);
+    }
+    const removed = KEY_BAR_LEAN_ITEMS.filter((item) => !(item.type === "control" && item.control === "direct"));
+    saveSettings(sanitizeSettings({ keyBarItems: removed }));
+    expect(loadSettings().keyBarItems).toEqual(removed);
+    saveSettings(sanitizeSettings({ keyBarItems: previousLean }));
+    expect(loadSettings().keyBarItems).toEqual(previousLean);
+    records.set(KEY_BAR_STORAGE_KEY, JSON.stringify({ items: previousLean, custom: null, history: true, controls: true, send: true }));
+    expect(loadSettings().keyBarItems).toEqual(previousLean);
+  });
+
   it("keeps Basic, Lean and a custom bar stored before the Input line switch, Paste and Attach files were keys showing all three where they were", () => {
-    for (const layout of [KEY_BAR_FULL_ITEMS, KEY_BAR_LEAN_ITEMS]) {
-      records.set("ovis:key-bar", JSON.stringify({ items: withoutControls(layout), custom: null, history: true }));
+    for (const [old, layout] of [[KEY_BAR_FULL_ITEMS, KEY_BAR_FULL_ITEMS], [previousLean, KEY_BAR_LEAN_ITEMS]] as const) {
+      records.set("ovis:key-bar", JSON.stringify({ items: withoutControls(old), custom: null, history: true }));
       expect(loadSettings().keyBarItems).toEqual(layout);
     }
     const custom: KeyBarItem[] = [{ type: "key", key: "F5" }, { type: "panel", panel: "replies" }];
@@ -190,6 +222,17 @@ describe("saved theme migration", () => {
     // that build draws the three itself, and writes the record without them or the mark this build adds
     records.set("ovis:key-bar", JSON.stringify({ items: withoutControls(moved), custom: null, history: true }));
     expect(loadSettings().keyBarItems).toEqual([...CONTROLS, ...withoutControls(moved)]);
+  });
+
+  it("adds Send to fixed layouts stored before Send existed, and keeps a bar saved without Send even after an older tab rewrites ovis:key-bar", () => {
+    const leanWithoutSend = previousLean.slice(0, -1);
+    records.set("ovis:key-bar", JSON.stringify({ items: leanWithoutSend, custom: null, history: true, controls: true }));
+    expect(loadSettings().keyBarItems).toEqual(KEY_BAR_LEAN_ITEMS);
+    saveSettings(sanitizeSettings({ ...loadSettings(), keyBarItems: leanWithoutSend }));
+    expect(loadSettings().keyBarItems).toEqual(leanWithoutSend);
+    // an older tab rewrites ovis:key-bar without the send marker: the separate key preserves the removal
+    records.set("ovis:key-bar", JSON.stringify({ items: leanWithoutSend, custom: null, history: true, controls: true }));
+    expect(loadSettings().keyBarItems).toEqual(leanWithoutSend);
   });
 
   it("gives a fixed layout stored before the History key that key once, and keeps a bar saved without it", () => {
@@ -266,6 +309,30 @@ describe("saved theme migration", () => {
     expect([loadSettings().terminalScrollbackMb, loadSettings().terminalFontSize]).toEqual([2, 18]);
     saveSettings({ ...loadSettings(), terminalScrollbackMb: null });
     expect(loadSettings().terminalScrollbackMb).toBeNull();
+  });
+
+  it("keeps the terminal renderer in the key the renderer reads, out of an old tab's whole-record save", () => {
+    expect(loadSettings().terminalRenderer).toBe("auto");
+    saveSettings(sanitizeSettings({ terminalRenderer: "dom" }));
+    expect(JSON.parse(records.get(main) ?? "{}")).not.toHaveProperty("terminalRenderer");
+    expect(records.get(RENDERER_KEY)).toBe(JSON.stringify("dom"));
+    oldSaveSettings({ ...readOld(), terminalFontSize: 18 });
+    expect([loadSettings().terminalRenderer, loadSettings().terminalFontSize]).toEqual(["dom", 18]);
+    // the switch before Settings wrote the bare word
+    records.set(RENDERER_KEY, "webgl2");
+    expect(loadSettings().terminalRenderer).toBe("webgl2");
+    saveSettings({ ...loadSettings(), terminalRenderer: "auto" });
+    expect(loadSettings().terminalRenderer).toBe("auto");
+  });
+
+  it("keeps typing shown before its echo, and its underline, in their own keys, out of an old tab's whole-record save", () => {
+    expect([loadSettings().predictiveEcho, loadSettings().predictiveEchoUnderline]).toEqual(["off", true]);
+    saveSettings(sanitizeSettings({ predictiveEcho: "always", predictiveEchoUnderline: false }));
+    expect(Object.keys(JSON.parse(records.get(main) ?? "{}")).filter((key) => key.startsWith("predictiveEcho"))).toEqual([]);
+    oldSaveSettings({ ...readOld(), terminalFontSize: 18 });
+    expect([loadSettings().predictiveEcho, loadSettings().predictiveEchoUnderline, loadSettings().terminalFontSize]).toEqual(["always", false, 18]);
+    saveSettings({ ...loadSettings(), predictiveEcho: "auto", predictiveEchoUnderline: true });
+    expect([loadSettings().predictiveEcho, loadSettings().predictiveEchoUnderline]).toEqual(["auto", true]);
   });
 
   it("keeps Tabs on a phone in its own key, out of an old tab's whole-record save", () => {
@@ -836,6 +903,20 @@ it("keeps a terminal's scrollback at one of the offered sizes, and gives a new t
   expect([null, 2, 20].map((terminalScrollbackMb) => terminalScrollbackBytes({ terminalScrollbackMb }))).toEqual([10_000_000, 2_000_000, 20_000_000]);
 });
 
+it("keeps the terminal renderer on Auto unless WebGL2 or DOM was chosen, for this device", () => {
+  const kept = (value: unknown) => sanitizeSettings({ terminalRenderer: value }).terminalRenderer;
+  expect([kept(undefined), kept("webgl2"), kept("dom"), kept("auto"), kept("canvas"), kept(true)]).toEqual(["auto", "webgl2", "dom", "auto", "auto", "auto"]);
+  expect(SETTING_SCOPE.terminalRenderer).toBe("device");
+});
+
+it("keeps predictive echo Off, an experiment nobody gets unless they turn it on, with its underline on unless turned off", () => {
+  const kept = (value: unknown) => sanitizeSettings({ predictiveEcho: value }).predictiveEcho;
+  expect([kept(undefined), kept("auto"), kept("always"), kept("off"), kept("on"), kept(true), kept(0)]).toEqual(["off", "auto", "always", "off", "off", "off", "off"]);
+  const underline = (value: unknown) => sanitizeSettings({ predictiveEchoUnderline: value }).predictiveEchoUnderline;
+  expect([underline(undefined), underline(true), underline(false), underline("false")]).toEqual([true, true, false, true]);
+  expect([SETTING_SCOPE.predictiveEcho, SETTING_SCOPE.predictiveEchoUnderline]).toEqual(["device", "device"]);
+});
+
 it("keeps the suggestion chip off until this device turns it on, whatever an older version stored", () => {
   expect(sanitizeSettings({}).suggestionChip).toBe(false);
   expect(sanitizeSettings({ showSuggestionChip: true }).suggestionChip).toBe(false);
@@ -1198,7 +1279,7 @@ describe("chat width", () => {
     expect(css("components/PaneTerminal.tsx")).toContain("usePaneLane(stackRef)");
     expect(css("components/FileViewer.tsx")).toContain("useOpeningPaneLane(");
     for (const name of ["components/PaneTerminal.tsx", "components/FileViewer.tsx"]) expect(css(name)).not.toContain("chatLaneLength(");
-    for (const file of ["components/SettingsDialog.css", "components/NewSessionDialog.css"]) {
+    for (const file of ["components/SettingsDialog.css", "components/NewSessionDialog.tsx"]) {
       expect(css(file)).toContain("var(--content-w)");
       expect(css(file)).not.toContain("var(--chat-w)");
     }

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { processStart } from "./check.ts";
 import { parseLaneLog } from "./ci-flakes.ts";
-import { buildShell, demoOnlyScripts, programName, processName, failureSite, longestFirst, quarantineNote, quarantineStatus, scriptTimeoutSeconds, serialBrowserScripts, shardScripts, stopReport, stopRun } from "./ci-browser-parallel.ts";
+import { givenDemoBuild, importClosure, needsDemoBuild, needsShellBuild, partScripts, prepareClient, buildShell, type BuildNeed, demoOnlyScripts, programName, processName, failureSite, longestFirst, quarantineNote, quarantineStatus, scriptTimeoutSeconds, serialBrowserScripts, shardScripts, stopReport, stopRun } from "./ci-browser-parallel.ts";
 import { QUARANTINE, QUARANTINE_MAX_DAYS } from "./ci-browser-quarantine.ts";
 import type { StopIo } from "./ci-browser-parallel.ts";
 
@@ -59,6 +59,15 @@ const STARTED = [
   "}",
 ].join("\n");
 
+/** A complete web client the lane is named (OVIS_ASSETS), as CI names the one it built, so it builds none for stand-ins. */
+function namedClient(dir: string): string {
+  const dist = join(dir, "client", "dist");
+  mkdirSync(join(dist, "assets"), { recursive: true });
+  writeFileSync(join(dist, "index.html"), '<script type="module" src="/assets/index.js"></script>');
+  for (const file of ["assets/index.js", "sw.js", "manifest.webmanifest"]) writeFileSync(join(dist, file), "");
+  return join(dir, "client");
+}
+
 async function runStub(end: string, timeoutSeconds: string) {
   const dir = mkdtempSync(join(tmpdir(), "browser-parallel-test-"));
   const bin = join(dir, "bin");
@@ -77,6 +86,7 @@ async function runStub(end: string, timeoutSeconds: string) {
         BROWSER_SCRIPTS: "scripts/ui-regression.ts",
         BROWSER_SCRIPT_TIMEOUT_SECONDS: timeoutSeconds,
         CHECK_DIR: dir,
+        OVIS_ASSETS: namedClient(dir),
       },
       stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000,
     });
@@ -481,6 +491,26 @@ describe("parallel browser shards", () => {
     }
   });
 
+  it("keeps the scripts that need the same build in the same parts, where the parts stay about even", () => {
+    const scripts = ["d1.ts", "c1.ts", "d2.ts", "s1.ts", "d3.ts", "c2.ts", "d4.ts", "s2.ts"];
+    const timings = { "d1.ts": 50, "d2.ts": 50, "d3.ts": 50, "d4.ts": 50, "c1.ts": 50, "c2.ts": 50, "s1.ts": 50, "s2.ts": 50 };
+    const need = (script: string): BuildNeed => script.startsWith("d") ? "demo" : script.startsWith("c") ? "client" : "several";
+    const parts = [1, 2, 3, 4].map((k) => partScripts(scripts, timings, `${k}/4`, need));
+    expect(parts).toEqual([["d1.ts", "d3.ts"], ["d2.ts", "d4.ts"], ["c1.ts", "c2.ts"], ["s1.ts", "s2.ts"]]);
+    // a need too small for a part of its own, or parts that would come out uneven: shardScripts' deal
+    for (const [list, total] of [[["d1.ts", "d2.ts", "d3.ts", "c1.ts"], 2], [scripts, 3], [["d1.ts", "c1.ts", "c2.ts", "s1.ts", "s2.ts", "d2.ts", "d3.ts", "d4.ts"], 7]] as const) {
+      const dealt = Array.from({ length: total }, (_, k) => partScripts([...list], timings, `${k + 1}/${total}`, need));
+      expect(dealt).toEqual(Array.from({ length: total }, (_, k) => shardScripts([...list], timings, `${k + 1}/${total}`)));
+    }
+    // every script in one part, whatever the count; no shard, or a bad one, is shardScripts' answer
+    for (const total of [2, 3, 4, 5, 8]) {
+      const dealt = Array.from({ length: total }, (_, k) => partScripts(scripts, timings, `${k + 1}/${total}`, need));
+      expect(dealt.flat().sort()).toEqual([...scripts].sort());
+    }
+    expect(partScripts(scripts, timings, undefined, need)).toEqual(scripts);
+    expect(() => partScripts(scripts, timings, "5/4", need)).toThrow("BROWSER_SHARD");
+  });
+
   it("deals the scripts out in turn without timings, and keeps every script without a shard", () => {
     expect(shardScripts(["a.ts", "b.ts", "c.ts"], {}, "2/2")).toEqual(["b.ts"]);
     expect(shardScripts(["a.ts", "b.ts"], {}, "1/1")).toEqual(["a.ts", "b.ts"]);
@@ -510,6 +540,7 @@ describe("parallel browser output timestamps", () => {
           BROWSER_SCRIPTS: "scripts/ui-regression.ts",
           BROWSER_RETRY: "0",
           CHECK_DIR: dir,
+          OVIS_ASSETS: namedClient(dir),
         },
         stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 10_000,
       });
@@ -587,7 +618,7 @@ describe("browser flake quarantine", () => {
     try {
       const child = Bun.spawn([process.execPath, "scripts/ci-browser-parallel.ts"], {
         cwd: join(import.meta.dir, ".."),
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BROWSER_SCRIPTS: script, BROWSER_EXCLUDE: "", BROWSER_SHARD: "", BROWSER_RETRY: "", CHECK_DIR: dir, GITHUB_ACTIONS: actions ? "true" : "", GITHUB_STEP_SUMMARY: "", GITHUB_EVENT_NAME: event, GITHUB_RUN_ID: "", GITHUB_RUN_ATTEMPT: "", GITHUB_SHA: "", RUNNER_NAME: "", GITHUB_JOB: "", OVIS_SOAK: soak ? "1" : "" },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BROWSER_SCRIPTS: script, BROWSER_EXCLUDE: "", BROWSER_SHARD: "", BROWSER_RETRY: "", CHECK_DIR: dir, OVIS_ASSETS: namedClient(dir), GITHUB_ACTIONS: actions ? "true" : "", GITHUB_STEP_SUMMARY: "", GITHUB_EVENT_NAME: event, GITHUB_RUN_ID: "", GITHUB_RUN_ATTEMPT: "", GITHUB_SHA: "", RUNNER_NAME: "", GITHUB_JOB: "", OVIS_SOAK: soak ? "1" : "" },
         stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000,
       });
       const [text, , code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -718,7 +749,7 @@ describe("the scripts a change to the server alone leaves out", () => {
     cwd: join(import.meta.dir, ".."),
     encoding: "utf8",
     timeout: 30_000,
-    env: { ...process.env, BROWSER_SCRIPTS: "scripts/sidebar-filter-demo-regression.ts,scripts/sidebar-spacing-demo-regression.ts", BROWSER_SHARD: "2/2", BROWSER_LIVE_ONLY: "", ...env },
+    env: { ...process.env, BROWSER_SCRIPTS: "scripts/sidebar-filter-part1-demo-regression.ts,scripts/sidebar-spacing-demo-regression.ts", BROWSER_SHARD: "2/2", BROWSER_LIVE_ONLY: "", ...env },
   });
 
   it("let a part they leave empty pass without starting a browser, and a part empty before them fail", () => {
@@ -727,10 +758,10 @@ describe("the scripts a change to the server alone leaves out", () => {
     expect(empty.stdout).toContain("no script left for this part (shard 2/2)");
     expect(empty.stdout).not.toContain("Building hosted shell");
     expect(empty.stdout).not.toContain("Building demo app");
-    const unexplained = lane({ BROWSER_SCRIPTS: "scripts/sidebar-filter-demo-regression.ts" });
+    const unexplained = lane({ BROWSER_SCRIPTS: "scripts/sidebar-filter-part1-demo-regression.ts" });
     expect(unexplained.status).toBe(1);
     expect(unexplained.stderr).toContain("No browser scripts selected for shard 2/2");
-    const emptyAnyway = lane({ BROWSER_LIVE_ONLY: "true", BROWSER_SHARD: "3/3", BROWSER_SCRIPTS: "scripts/sidebar-filter-demo-regression.ts,scripts/ui-regression.ts" });
+    const emptyAnyway = lane({ BROWSER_LIVE_ONLY: "true", BROWSER_SHARD: "3/3", BROWSER_SCRIPTS: "scripts/sidebar-filter-part1-demo-regression.ts,scripts/ui-regression.ts" });
     expect(emptyAnyway.status).toBe(1);
     expect(emptyAnyway.stderr).toContain("No browser scripts selected for shard 3/3");
   });
@@ -739,5 +770,108 @@ describe("the scripts a change to the server alone leaves out", () => {
     await expect(buildShell([process.execPath, "-e", "process.exit(0)"])).resolves.toBeUndefined();
     await expect(buildShell([process.execPath, "-e", "console.log('shell-out'); console.error('shell-err'); process.exit(2)"]))
       .rejects.toThrow(/Hosted shell build failed:\s*shell-out\s*shell-err/);
+  });
+
+  it("skips hosted shell and demo builds when no selected script uses them, and falls back conservatively on unresolved script imports", () => {
+    expect(needsShellBuild(["scripts/ui-regression.ts", "scripts/file-viewer-regression.ts"])).toBe(false);
+    expect(needsShellBuild(["scripts/relay-e2e-regression.ts"])).toBe(true);
+    expect(needsShellBuild(["scripts/relay-shell-browser-qa.ts"])).toBe(true);
+    expect(needsDemoBuild(["scripts/ui-regression.ts", "scripts/ui-contexts-terminal-regression.ts"])).toBe(false);
+    expect(needsDemoBuild(["scripts/alignment-demo-regression.ts"])).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), "needs-build-"));
+    try {
+      mkdirSync(join(dir, "scripts"), { recursive: true });
+      writeFileSync(join(dir, "scripts", "dynamic.ts"), "export async function load(name: string) { return import(name); }\n");
+      expect(needsShellBuild(["scripts/dynamic.ts"], dir)).toBe(true);
+      expect(needsDemoBuild(["scripts/dynamic.ts"], dir)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the demo build a run copies", () => {
+  it("is the one HERDR_DEMO_BUILD names when it holds the demo, none when unset, and an error when it holds no demo", () => {
+    const dir = mkdtempSync(join(tmpdir(), "given-demo-"));
+    try {
+      expect(givenDemoBuild({})).toBeNull();
+      expect(givenDemoBuild({ HERDR_DEMO_BUILD: "" })).toBeNull();
+      expect(() => givenDemoBuild({ HERDR_DEMO_BUILD: dir })).toThrow("holds no index.html");
+      writeFileSync(join(dir, "index.html"), "");
+      expect(() => givenDemoBuild({ HERDR_DEMO_BUILD: dir })).toThrow("holds no demo-transport.js");
+      writeFileSync(join(dir, "demo-transport.js"), "");
+      expect(givenDemoBuild({ HERDR_DEMO_BUILD: dir })).toBe(dir);
+      // a relative path is the one from where the run started, made absolute for the scripts, which start in the repository
+      expect(givenDemoBuild({ HERDR_DEMO_BUILD: relative(process.cwd(), dir) })).toBe(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("prepareClient", () => {
+  it("prepares the web client once for all the scripts that serve it, and hands every worker the same one as OVIS_TEST_CLIENT_DIR", async () => {
+    let prepared = 0;
+    const ensure = async (): Promise<string> => { prepared++; return "/tmp/ovis-client-run/dist"; };
+    const env = await prepareClient(["scripts/ui-contexts-layout-regression.ts", "scripts/workspace-rows-regression.ts", "scripts/alignment-demo-regression.ts"], ensure);
+    expect(prepared).toBe(1);
+    expect(env).toEqual({ OVIS_TEST_CLIENT_DIR: "/tmp/ovis-client-run/dist" });
+  });
+
+  it("prepares it for a script whose imports include one it cannot follow, by the ones it can", async () => {
+    let prepared = 0;
+    const env = await prepareClient(["scripts/pwa-update-browser-qa.ts"], async () => { prepared++; return "/tmp/ovis-client-run/dist"; });
+    expect(prepared).toBe(1);
+    expect(env).toEqual({ OVIS_TEST_CLIENT_DIR: "/tmp/ovis-client-run/dist" });
+  });
+
+  it("prepares nothing when no script serves the web client", async () => {
+    let prepared = 0;
+    expect(await prepareClient(["scripts/alignment-demo-regression.ts"], async () => { prepared++; return "/unused/dist"; })).toEqual({});
+    expect(prepared).toBe(0);
+  });
+});
+
+describe("importClosure past an import it cannot follow", () => {
+  it("still follows the file's other imports, and says the set is not whole", () => {
+    const root = mkdtempSync(join(tmpdir(), "import-closure-"));
+    try {
+      mkdirSync(join(root, "scripts"));
+      writeFileSync(join(root, "scripts", "entry.ts"), 'import "./helper.ts";\nconst name = "late";\nawait import(`./${name}.ts`);\n');
+      writeFileSync(join(root, "scripts", "helper.ts"), 'import "./deeper.ts";\n');
+      writeFileSync(join(root, "scripts", "deeper.ts"), "");
+      const { files, unresolved } = importClosure(root, "scripts/entry.ts");
+      expect([...files].sort()).toEqual(["scripts/deeper.ts", "scripts/entry.ts", "scripts/helper.ts"]);
+      expect(unresolved).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the lane's own folders when the client cannot be prepared", () => {
+  it("removes the demo build it made, and refuses", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "browser-parallel-test-"));
+    const bin = join(dir, "bin");
+    const tmp = join(dir, "tmp");
+    mkdirSync(bin);
+    mkdirSync(tmp);
+    // a folder named as the client that holds none: the lane refuses before any worker starts
+    mkdirSync(join(dir, "assets", "dist"), { recursive: true });
+    writeFileSync(join(bin, "bash"), '#!/bin/sh\nprintf "/stub/chrome\\\\n"\n', { mode: 0o755 });
+    writeFileSync(join(bin, "bun"), '#!/bin/sh\nif [ "$1" = scripts/demo-build.ts ]; then mkdir -p "$2"; touch "$2/index.html"; exit 0; fi\nexit 1\n', { mode: 0o755 });
+    try {
+      const child = Bun.spawn([process.execPath, "scripts/ci-browser-parallel.ts"], {
+        cwd: join(import.meta.dir, ".."),
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: tmp, BROWSER_SCRIPTS: "scripts/ui-regression.ts", BROWSER_RETRY: "0", CHECK_DIR: dir, OVIS_ASSETS: join(dir, "assets"), OVIS_TEST_CLIENT_DIR: "", HERDR_DEMO_BUILD: "" },
+        stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000,
+      });
+      const [, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect(code).not.toBe(0);
+      expect(stderr).toContain("OVIS_ASSETS");
+      expect(readdirSync(tmp).filter((name) => name.startsWith("herdr-demo-parallel-"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

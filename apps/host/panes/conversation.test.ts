@@ -31,10 +31,15 @@ import * as agentProcesses from "../agents/common/agent-processes.ts";
 import * as processStart from "../platform/process-start.ts";
 import * as runtime from "../herdr-core/runtime.ts";
 import * as served from "../runtime/capabilities.ts";
-import { HERDR_CORE } from "../runtime/capabilities.ts";
+import { HERDR, HERDR_CORE } from "../runtime/capabilities.ts";
 import { claudeProjectDir } from "../agents/claude/claude-store.ts";
 import { launchedAgents } from "./launched-agents.ts";
-import { agyTranscriptPage, claudePanePid, claudePaneSession, ConversationReadPending, ConversationUnavailable, devinSessionForPane, forgetPaneTranscriptState, forgetTranscriptState, HistoryChanged, isDevinProcess, isOmoProcess, ompSessionStore, paneConversation, paneProcessRoots, paneRunsOmo, paneTranscript, parseClaudeTranscript, stoppedAgentJob, unwrapPastes, toolOutput, transcriptImageAsync, transcriptPage, transcriptToolOutput, TRANSCRIPT_WINDOW_BYTES } from "./conversation.ts";
+import { agyStopScreen, ConversationReadPending, ConversationUnavailable, devinSessionForPane, HistoryChanged, isDevinProcess, isOmoProcess, paneConversation, parseClaudeTranscript, unwrapPastes, toolOutput, transcriptToolOutput, TRANSCRIPT_WINDOW_BYTES } from "./conversation.ts";
+import { forgetPaneTranscriptState, forgetTranscriptState } from "./transcript-state.ts";
+import { claudePanePid, claudePaneSession } from "../agents/claude/transcript-claude.ts";
+import { ompSessionStore, paneProcessRoots, paneRunsOmo, paneTranscript, stoppedAgentJob } from "./transcript-paths.ts";
+import { transcriptImageAsync } from "./transcript-images.ts";
+import { agyTranscriptPage, transcriptPage } from "./transcript-pages.ts";
 
 it("sees an OmO below its own Windows pane shell, not below another pane's, with or without a supplied list", async () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -400,7 +405,7 @@ describe("Devin pane identity", () => {
     expect(devinSessionForPane(pane, [pane, shell], ["/bin/devin", "--resume=two"])).toBe("two");
     expect(() => devinSessionForPane(reported, [reported], ["/bin/devin", "--resume", "two"])).toThrow(ConversationUnavailable);
     expect(() => devinSessionForPane(reported, [reported], ["/bin/devin", "--resume=one", "-r", "two"])).toThrow(ConversationUnavailable);
-    expect(() => devinSessionForPane(reported, [reported, { ...peer, agent_session: reported.agent_session }], ["/bin/devin"])).toThrow(ConversationUnavailable);
+    expect(() => devinSessionForPane(reported, [reported, { ...peer, agent_session: reported.agent_session ?? null }], ["/bin/devin"])).toThrow(ConversationUnavailable);
     expect(() => devinSessionForPane(pane, [pane], ["/bin/devin", "--", "--resume", "one"])).toThrow(ConversationUnavailable);
     expect(() => devinSessionForPane(pane, [pane], ["/bin/devin", "--resume"])).toThrow(ConversationUnavailable);
   });
@@ -524,7 +529,7 @@ describe("Devin pane identity", () => {
       mockedProcesses = [{ argv: ["/usr/bin/vim", "/usr/local/bin/devin"] }];
       await expect(paneConversation(pane.pane_id, undefined, {}, dbPath)).rejects.toThrow(ConversationUnavailable);
       mockedProcesses = [{ argv: ["/usr/local/bin/devin"] }];
-      mockedPanes = [{ ...pane, agent_session: undefined }];
+      mockedPanes = [{ ...pane, agent_session: null }];
       await expect(paneConversation(pane.pane_id, undefined, {}, dbPath)).rejects.toMatchObject({ name: "ConversationUnavailable", message: "no_session_id" });
       mockedProcesses = [{ argv: ["/usr/local/bin/devin", "--resume=one"] }];
       expect((await paneConversation(pane.pane_id, undefined, {}, dbPath)).turns).toEqual(answer.turns);
@@ -4145,6 +4150,24 @@ describe("Agy native ledger through shared paging", () => {
     add(3, "CHECKPOINT", "# Resuming from a compaction");
     expect((await page()).activity).toBe("working");
   });
+  it("ends activity at the error step Agy 1.5.24 keeps only in its database", async () => {
+    db.exec("ALTER TABLE steps ADD COLUMN step_type INTEGER");
+    add(0, "USER_INPUT", "check the logs");
+    add(1, "PLANNER_RESPONSE", "", { tool_calls: [{ name: "run_command", args: { CommandLine: "tail log" } }] });
+    add(2, "GENERIC", "ran");
+    expect((await page()).activity).toBe("working");
+    // the model request that follows failed (404, 503): Agy ends the turn with a database step the ledger never gets
+    db.exec("INSERT INTO steps(idx, status, step_type) VALUES (3, 3, 17)");
+    expect((await page()).activity).toBe("idle");
+    forgetTranscriptState();
+    expect((await page()).activity).toBe("idle");
+    // another database-only step is no such end
+    db.exec("UPDATE steps SET step_type = 15 WHERE idx = 3");
+    expect((await page()).activity).toBe("working");
+    db.exec("UPDATE steps SET step_type = 17 WHERE idx = 3");
+    add(4, "USER_INPUT", "try again");
+    expect((await page()).activity).toBe("working");
+  });
   it("ends activity when the person stops a reply, which Agy 1.5.19 keeps only in its database", async () => {
     add(0, "USER_INPUT", "write a long poem");
     // the reply being written is a database step the ledger does not have yet
@@ -4465,6 +4488,7 @@ describe("Agy native ledger through shared paging", () => {
       await expect(paneConversation(pane.pane_id)).rejects.toMatchObject({ name: "ConversationUnavailable", message: "transcript_missing" });
     } finally { snapshot.mockRestore(); store.mockRestore(); rpc.mockRestore(); }
   });
+
   it("records nothing for a pane forgotten while its status row was read", async () => {
     const session = "00000000-0000-4000-8000-000000000001";
     add(0, "USER_INPUT", "one");
@@ -4713,7 +4737,7 @@ describe("Agy native ledger through shared paging", () => {
     const snapshot = spyOn(herdr, "sessionSnapshot").mockImplementation(async () => ({ panes: [pane], agents: [] }) as unknown as SessionSnapshot);
     const rpc = spyOn(herdr, "herdrRpc").mockImplementation(async (method: string) => (method === "pane.get"
       ? { pane: { ...pane, scroll: { offset_from_bottom: scrolledUp, max_offset_from_bottom: 10, viewport_rows: 40 } } }
-      : { process_info: { foreground_processes: [{ pid: process.pid, name: "agy", argv }] } }) as never);
+      : { process_info: { pane_id: pane.pane_id, foreground_processes: [{ pid: process.pid, name: "agy", argv }] } }) as never);
     let afterFirstRead: string | null = null;
     const read = spyOn(herdr, "paneRead").mockImplementation(async () => {
       const text = currentScreen;
@@ -4742,6 +4766,42 @@ describe("Agy native ledger through shared paging", () => {
       currentScreen = screen.replace(" >", " > hello\n\n ✦ Hi there\n\n ────────────────────────────────────────\n >");
       await expect(paneConversation(pane.pane_id)).rejects.toBeInstanceOf(ConversationUnavailable);
     } finally { snapshot.mockRestore(); rpc.mockRestore(); read.mockRestore(); }
+  });
+  it.skipIf(process.platform === "win32")("greets an Agy on herdr-core, whose pane tells no scroll, by its live start screen", async () => {
+    const screen = [
+      "       ▄▀▀▄         Antigravity CLI 1.5.31",
+      "      ▀▀▀▀▀▀        user@example.test (Demo plan)",
+      "     ▀▀▀▀▀▀▀▀       Gemini 4 Neon (High)",
+      "    ▄▀▀     ▀▀▄      /tmp/project",
+      "   ▄▀▀       ▀▀▄",
+      "",
+      " ────────────────────────────────────────",
+      " > Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+      " ────────────────────────────────────────",
+      " ? for shortcuts",
+    ].join("\n");
+    const pane = { pane_id: "agy-greet-core", cwd: root, foreground_cwd: root, agent: "agy", agent_status: "idle" } as HerdrPane;
+    let currentScreen = screen;
+    let core = true;
+    const serving = spyOn(served, "capabilities").mockImplementation(() => (core ? HERDR_CORE : HERDR) as never);
+    const snapshot = spyOn(herdr, "sessionSnapshot").mockImplementation(async () => ({ panes: [pane], agents: [] }) as unknown as SessionSnapshot);
+    // herdr-core's pane carries no scroll: its terminal has no scrolled view of its own
+    const rpc = spyOn(herdr, "herdrRpc").mockImplementation(async (method: string) => (method === "pane.get"
+      ? { pane: { ...pane } }
+      : { process_info: { pane_id: pane.pane_id, foreground_processes: [{ pid: process.pid, name: "agy", argv: ["agy"] }] } }) as never);
+    const read = spyOn(herdr, "paneRead").mockImplementation(async () => ({ text: currentScreen }) as never);
+    try {
+      const greeting = await paneConversation(pane.pane_id);
+      // Agy 1.5.31 names its model only in the banner: its status row at rest tells none to read
+      expect(greeting).toMatchObject({ source: "agy-transcript", turns: [], cursor: null, screen: true });
+      expect(greeting.history_id).toStartWith(`unwritten:agy:${pane.pane_id}:${process.pid}:`);
+      // a herdr pane that tells no scroll proves nothing of its viewport, and a live screen that is no start screen none
+      core = false;
+      await expect(paneConversation(pane.pane_id)).rejects.toBeInstanceOf(ConversationUnavailable);
+      core = true;
+      currentScreen = screen.replace(" > Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", " > hello\n\n ✦ Hi there\n\n ────────────────────────────────────────\n >");
+      await expect(paneConversation(pane.pane_id)).rejects.toBeInstanceOf(ConversationUnavailable);
+    } finally { serving.mockRestore(); snapshot.mockRestore(); rpc.mockRestore(); read.mockRestore(); }
   });
 });
 
@@ -5446,4 +5506,19 @@ it("serves no Claude tool output from another transcript that a folder swap puts
     expect(swaps).toBeGreaterThan(0);
     expect(answered).toBeNull();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+describe("the screen an Agy stop is read on", () => {
+  it("reads the bottom viewport where it was read, a herdr-core pane's live screen only where no scroll is told, else nothing", () => {
+    const scroll = { offset_from_bottom: 0, max_offset_from_bottom: 120, viewport_rows: 40 };
+    expect(agyStopScreen("? for shortcuts", false, undefined)).toBe("viewport");
+    expect(agyStopScreen("? for shortcuts", true, null)).toBe("viewport");
+    // herdr-core: its panes tell no scroll, so the viewport read nothing; its terminal's screen is the live one
+    expect(agyStopScreen("", true, null)).toBe("live");
+    // herdr: scrolled up, or a scroll it could not read, proves nothing; nor does a told scroll under herdr-core
+    expect(agyStopScreen("", false, null)).toBe("none");
+    expect(agyStopScreen("", false, { ...scroll, offset_from_bottom: 30 })).toBe("none");
+    expect(agyStopScreen("", true, undefined)).toBe("none");
+    expect(agyStopScreen("", true, scroll)).toBe("none");
+  });
 });

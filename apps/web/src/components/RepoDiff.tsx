@@ -4,6 +4,7 @@ import { FileDiff, useVirtualizer, Virtualizer, type FileDiffOptions } from "@pi
 import { Plus } from "lucide-react";
 
 import { DiffWorkerPool } from "./DiffWorkerPool.tsx";
+import { cn } from "./ui/cn.ts";
 import { useT } from "../lib/i18n.ts";
 import { diffFindLines, type DiffSide } from "../lib/repoDiffFind.ts";
 import type { DiffStyle } from "../lib/settings-model.ts";
@@ -20,7 +21,7 @@ export interface RepoDiffProps {
   colored: boolean;
   active?: DiffMark | null;
   onUnfold?: () => void;
-  onLine?: (side: "deletions" | "additions", lineNumber: number, open: boolean) => void;
+  onLine?: ((side: "deletions" | "additions", lineNumber: number, open: boolean) => void) | undefined;
   noteBlocked?: string | null;
 }
 
@@ -113,7 +114,7 @@ type Options = FileDiffOptions<undefined, undefined>;
 
 /** Pierre's reading of the patch: its one file, parsed strictly so a form it does not read fails here, not in a row. */
 function parseFile(text: string): FileDiffMetadata | null {
-  return parsePatchFiles(text, contentKey("repo-diff", text), true)[0]?.files[0] ?? null;
+  return parsePatchFiles(text, { cacheKeyPrefix: contentKey("repo-diff", text), throwOnError: true })[0]?.files[0] ?? null;
 }
 
 /**
@@ -251,16 +252,24 @@ export default function RepoDiff({ patch, style, folded, wrap, theme, colored, a
     onLineClick: noting ? ({ annotationSide, lineNumber }) => { if (getSelection()?.type !== "Range") onLineRef.current?.(annotationSide, lineNumber, false); } : undefined,
     unsafeCSS: DIFF_SHADOW_CSS,
     onPostRender,
-  }), [style, wrap, theme, colored, onPostRender, noting]);
+  // @pierre/diffs' options cannot say onLineClick may be undefined, which it reads as absent (not noting: no click handler)
+  }) as Options, [style, wrap, theme, colored, onPostRender, noting]);
   const noteLabel = noteBlocked ?? t("Add a note on this line");
-  const renderGutterUtility = useCallback((hovered: () => { lineNumber: number; side: "deletions" | "additions" } | undefined) => <button type="button" className="repo-diff-line-note-plus" tabIndex={-1}
+  const renderGutterUtility = useCallback((hovered: () => { lineNumber: number; side: "deletions" | "additions" } | undefined) => <button
+    type="button"
+    className={cn(
+      "repo-diff-line-note-plus relative z-[4] inline-flex items-center justify-center w-[calc(var(--fs-xs)*var(--lh-code))] h-[calc(var(--fs-xs)*var(--lh-code))] p-0 border-0 rounded-sm [&_svg]:w-[80%] [&_svg]:h-[80%]",
+      noteBlocked !== null ? "bg-hover text-text-dim cursor-not-allowed" : "bg-accent text-bg cursor-pointer",
+    )}
+    tabIndex={-1}
     aria-label={noteLabel} title={noteLabel} aria-disabled={noteBlocked !== null}
     onClick={() => { const row = hovered(); if (row !== undefined) onLineRef.current?.(row.side, row.lineNumber, noteBlocked === null); }}>
     <Plus aria-hidden="true" />
   </button>, [noteLabel, noteBlocked]);
   const metrics = useMemo(() => (lineHeight === null ? null : { ...DEFAULT_VIRTUAL_FILE_METRICS, lineHeight }), [lineHeight]);
 
-  if (fileDiff === null || fileDiff.hunks.length === 0) return <p className="repo-diff-note">{t("No lines changed.")}</p>;
+  // FileDiff's renderGutterUtility (@pierre/diffs) cannot say it may be undefined, which React reads as absent: no gutter button
+  if (fileDiff === null || fileDiff.hunks.length === 0) return <p className="repo-diff-note m-0 mt-3 text-text-dim text-sm text-center">{t("No lines changed.")}</p>;
   // plain rows go through the pool too, though they never reach a worker (tokenizeMaxLength 0 keeps
   // the diff massive, so no highlight is queued): without one the package builds rows for every line
   // of the diff on the page, again on each render (each scroll), where the pool's manager builds
@@ -270,7 +279,7 @@ export default function RepoDiff({ patch, style, folded, wrap, theme, colored, a
     <DiffWorkerPool>
       <Virtualizer className="repo-diff-scroll" contentClassName="repo-diff-column" config={SCROLL_CONFIG}>
         <VirtualizerProbe onInstance={onVirtualizer} />
-        {metrics !== null && <FileDiff className="repo-diff-file" fileDiff={fileDiff} options={options} metrics={metrics} selectedLines={selected} renderGutterUtility={noting ? renderGutterUtility : undefined} />}
+        {metrics !== null && <FileDiff className="repo-diff-file" fileDiff={fileDiff} options={options} metrics={metrics} selectedLines={selected} renderGutterUtility={(noting ? renderGutterUtility : undefined) as typeof renderGutterUtility} />}
       </Virtualizer>
     </DiffWorkerPool>
   </div>;

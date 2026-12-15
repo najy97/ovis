@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import type { ConversationTurn } from "./protocol.ts";
-import { createCodexTranscriptParser } from "../../apps/host/agents/codex/codex.ts";
 import { parseHermesRows, type HermesMessageRow } from "../../apps/host/agents/hermes/hermes.ts";
 import { conversationTurnAnchor, matchSnippet, pickAhead, pickedTurn, pickSettled, searchableText, searchedTurnChanged, searchPattern, searchTurns } from "./conversation-search.ts";
+import { createCodexTranscriptParser } from "../../apps/host/agents/codex/codex-transcript-parser.ts";
 
 const user = (text: string, ts: string | null = "2026-10-01T00:00:00Z"): ConversationTurn => ({ role: "user", ts, parts: [{ kind: "text", text }] });
 
@@ -37,6 +37,25 @@ describe("searchableText", () => {
     expect(searchableText({ role: "assistant", ts: null, parts: [{ kind: "text", text: answer }] }))
       .toBe("Done\n\nPOST /payments replays the stored response.\nA snake_case_name stays.\nquoted\n\nconst a = 1;\n");
     expect(searchPattern("payments replays the stored")!.test(searchableText({ role: "assistant", ts: null, parts: [{ kind: "text", text: answer }] }))).toBe(true);
+  });
+
+  it("finds literal code inside a fence and still searches prose by its visible words", () => {
+    const code = ["# build instructions", "total = value ** 2", "echo `date`", "[spec](build.md)"];
+    const turn = user(["**Before**", "````sh", ...code, "```", "````", "[After](next.md)"].join("\n"));
+    for (const query of [...code, "```"]) {
+      const matches = searchTurns([turn], searchPattern(query)!);
+      expect(matches).toHaveLength(1);
+      expect(matches[0]!.match).toBe(query);
+      expect(pickedTurn([turn], matches[0]!)).toBe(0);
+    }
+    expect(searchableText(turn)).toBe(["Before", "", ...code, "```", "", "After"].join("\n"));
+    expect(searchableText(user("~~~sh\n**2**\n```\n~~~\n**done**"))).toBe("\n**2**\n```\n\ndone");
+    expect(searchableText(user("  ```sh\r\n  # still typing"))).toContain("# still typing");
+  });
+
+  it("resumes prose search after a tab-indented closing fence", () => {
+    const text = "```\n# literal\n\t```\n[After](next.md) done";
+    expect(searchableText(user(text))).toBe("\n# literal\n\nAfter done");
   });
 
   it("reads a link as its label wherever the pattern it replaced did", () => {

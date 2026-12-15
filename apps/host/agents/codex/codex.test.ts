@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { appendFileSync, chmodSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { Database } from "bun:sqlite";
-import { codexCallFailed, codexLastTurnEnd, codexTurnEnd, codexHistoryTail, CodexStoreChanged, openCodexStore, codexHomeInPsLine, codexRolloutPath, interactiveCodexRollout, processCodexHome, forgetHistoryChains, matchCodexFirstExchange, matchCodexTranscript, matchShortCodexAnswers, parseCodexTranscript, codexPeersIn, resumedThread, rolloutInsideStore, storedCwdCondition, unansweredCodexQuestions, footedShortTranscript, footedTailTranscript } from "./codex.ts";
+import { renderedCodexAnswer, codexHistoryTail, forgetHistoryChains, matchCodexFirstExchange, matchCodexTranscript, matchShortCodexAnswers, resumedThread, unansweredCodexQuestions, rolloutThread, readRange, defaultCodexHome } from "./codex.ts";
+import { verifyRenderedCodexMatch } from "./codex-rendered.ts";
 import { sameDirectory, storedCwds, withoutVerbatimPrefix } from "../../platform/directory-key.ts";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import { splitTurn } from "../../../web/src/lib/workBlocks.ts";
 import rolloutHeaders from "../../fixtures/codex-rollout-headers.json";
+import { codexCallFailed, parseCodexTranscript } from "./codex-transcript-parser.ts";
+import { codexLastTurnEnd, codexTurnEnd } from "./codex-turn-end.ts";
+import { CodexStoreChanged, openCodexStore, codexHomeInPsLine, processCodexHome, storeUnchanged } from "./codex-home.ts";
+import { codexRolloutPath, interactiveCodexRollout, codexPeersIn, rolloutInsideStore, storedCwdCondition } from "./codex-rollout-paths.ts";
+import { footedShortTranscript, footedTailTranscript } from "./codex-footed.ts";
 
 const ts = "2026-09-22T01:00:00.000Z";
 const item = (payload: unknown, timestamp = ts) => ({ type: "response_item", timestamp, payload });
@@ -17,6 +23,16 @@ const message = (role: string, text: string, phase?: string) => item({
   type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }], ...(phase ? { phase } : {}),
 });
 const jsonl = (...records: unknown[]) => records.map((record) => JSON.stringify(record)).join("\n");
+
+it("hides Codex's injected side boundary and preserves identical text typed by a person", () => {
+  const boundary = message("user", "Side conversation boundary.\n\nEverything before this boundary is inherited history from the parent thread.");
+  const injected = { client_authored: false, retained_source: { id: { turn_id: "auto-compact-1", role: "user" }, complete: false } };
+  expect(parseCodexTranscript(jsonl({ ...boundary, metadata: injected }))).toEqual([]);
+  expect(parseCodexTranscript(jsonl({ ...boundary, metadata: { client_authored: false } }))).toHaveLength(1);
+  const typed = { client_authored: false, retained_source: { id: { turn_id: "01a27909-f76c-7783-bcca-8f5b4284cf99", role: "user" }, complete: true } };
+  expect(parseCodexTranscript(jsonl({ ...boundary, metadata: typed }))).toHaveLength(1);
+  expect(parseCodexTranscript(jsonl({ ...boundary, metadata: { client_authored: true } }))).toHaveLength(1);
+});
 
 const CLOCK_THREAD_CPUTIME_ID_LINUX = 3;
 const CLOCK_THREAD_CPUTIME_ID_DARWIN = 16;
@@ -306,6 +322,22 @@ describe("Codex conversation records", () => {
     ))).toHaveLength(2);
   });
 
+  it("pairs a display record with its model record up to a second apart, not later", () => {
+    const apart = (timestamp: string) => parseCodexTranscript(jsonl(
+      message("user", "continue"),
+      event({ type: "user_message", message: "continue" }, timestamp),
+    )).length;
+    expect(apart("2026-09-22T01:00:01.000Z")).toBe(1);
+    expect(apart("2026-09-22T01:00:01.001Z")).toBe(2);
+  });
+
+  it("hides metadata after a fence indented four spaces, which is no fence", () => {
+    const text = "Code:\n    ~~~xml\n<oai-mem-citation>hidden</oai-mem-citation>\n    ~~~\nAfter";
+    expect(parseCodexTranscript(jsonl(message("assistant", text)))[0]?.parts).toEqual([
+      { kind: "text", text: "Code:\n    ~~~xml\n\n    ~~~\nAfter" },
+    ]);
+  });
+
   it("folds matched function/freeform tool output and commentary, keeping only the final answer outside", () => {
     const turns = parseCodexTranscript(jsonl(
       message("user", "Check"),
@@ -426,13 +458,61 @@ describe("Codex rollout resolution", () => {
   it("reads the thread a TUI was resumed on from its command line", () => {
     const thread = "01a0a337-19e8-7712-92f5-aa0883392afd";
     expect(resumedThread([["node", "/usr/bin/codex", "resume", thread, "--yolo"], ["/vendor/codex", "resume"]])).toBe(thread);
+    expect(resumedThread([["codex", "resume", "-s", "danger-full-access", thread]])).toBe(thread);
+    expect(resumedThread([["codex", "resume", "--model", "gpt", "-c", "a=b", thread, "go on"]])).toBe(thread);
+    const other = "01a0a337-19e8-7712-92f5-aa0883392afe";
+    expect(resumedThread([["codex", "resume", "-p", other, thread]])).toBe(thread);
+    expect(resumedThread([["codex", "resume", `--model=${other}`, "--full-auto", thread]])).toBe(thread);
+    expect(resumedThread([["codex", "resume", "-p", other]])).toBeNull();
+    expect(resumedThread([["codex", "resume", "named-session", thread]])).toBeNull();
+    expect(resumedThread([["codex", "resume", "--unknown-flag", thread]])).toBeNull();
     expect(resumedThread([["codex", "resume", "--last"], ["codex"]])).toBeNull();
+    expect(resumedThread([["codex", "resume", "--last", thread]])).toBeNull();
+    expect(resumedThread([["codex", "resume", "--", thread]])).toBeNull();
+    expect(resumedThread([["codex", "exec", "resume", thread]])).toBeNull();
+    expect(resumedThread([["codex", "-s", "workspace-write", "exec", "resume", thread]])).toBeNull();
     expect(resumedThread([["codex", "exec", "resume"]])).toBeNull();
+    expect(resumedThread([["codex", "-C", "exec", "resume", thread]])).toBe(thread);
+    expect(resumedThread([["codex", "-C", "resume", thread]])).toBeNull();
+    expect(resumedThread([["codex", "-C", "resume", "resume", thread]])).toBe(thread);
+    expect(resumedThread([["codex", "--cd=exec", "resume", thread]])).toBe(thread);
+    expect(resumedThread([["codex", "--", "resume", thread]])).toBeNull();
+    expect(resumedThread([["codex", "resume", "-i", "a.png", "b.png", thread]])).toBeNull();
+    expect(resumedThread([["codex", "resume", "-i", "a.png", "b.png", "--full-auto", thread]])).toBe(thread);
+    expect(resumedThread([["codex", "resume", "--image=a.png", thread]])).toBe(thread);
+    expect(resumedThread([["codex", "resume", "-i", "--full-auto", thread]])).toBeNull();
+    expect(resumedThread([["codex", "-i", "a.png", "resume", thread]])).toBeNull();
     expect(resumedThread([])).toBeNull();
   });
 
   const roots: string[] = [];
   afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+  it("reads the thread a rollout's name carries in lower case, and none from another name", () => {
+    expect(rolloutThread("/store/sessions/rollout-2026-09-22T01-00-00-01A0A337-19E8-7712-92F5-AA0883392AFD.jsonl")).toBe("01a0a337-19e8-7712-92f5-aa0883392afd");
+    expect(rolloutThread("/store/sessions/notes.jsonl")).toBeNull();
+  });
+
+  it("reads a range of a rollout from the line after its start, or whole from the file's start", () => {
+    const root = mkdtempSync(join(tmpdir(), "herdr-codex-range-")); roots.push(root);
+    const path = join(root, "rollout.jsonl");
+    writeFileSync(path, "one\ntwo\nthree\n");
+    expect(readRange(path, 0, 8)).toBe("one\ntwo\n");
+    expect(readRange(path, 2, 14)).toBe("two\nthree\n");
+  });
+
+  it("takes the default store from CODEX_HOME, else .codex in the home folder", () => {
+    const before = process.env["CODEX_HOME"];
+    try {
+      process.env["CODEX_HOME"] = "/opt/codex-home";
+      expect(defaultCodexHome()).toBe("/opt/codex-home");
+      delete process.env["CODEX_HOME"];
+      expect(defaultCodexHome()).toBe(join(homedir(), ".codex"));
+    } finally {
+      if (before === undefined) delete process.env["CODEX_HOME"];
+      else process.env["CODEX_HOME"] = before;
+    }
+  });
 
   it("accepts files inside the store and rejects traversal, external symlinks, missing files and directories", () => {
     // macOS's tmpdir is a symlink into /private
@@ -765,6 +845,8 @@ describe("Codex rollout resolution", () => {
     const shownDocument = done(`${recordedAnswer} Read the notes.`, footer, `────────────\n${idle.replace("\n\n", "\n────────────\n")}`);
     const linked = said("linked", ...turn("doc1", asked, document("</project/field notes.md>")));
     expect(matchCodexTranscript(shownDocument, [linked])).toBe("linked");
+    // a conversation with no prompt read may be the one that asked what this screen shows
+    expect(matchCodexTranscript(shownDocument, [linked, said("still-answering", event({ type: "agent_message", message: "Short." }))])).toBeNull();
     expect(matchCodexTranscript(shownDocument, [linked, said("other-file", ...turn("doc2", asked, document("/other/notes.md")))])).toBeNull();
     expect(matchCodexTranscript(shownDocument, [linked, said("plain", ...turn("plain", asked, `${recordedAnswer} Read the notes.`))])).toBeNull();
     expect(matchCodexTranscript(shownDocument, [said("web", ...turn("web", asked, document("https://example.org/notes.md")))])).toBeNull();
@@ -807,6 +889,158 @@ describe("Codex rollout resolution", () => {
       `\u203a ${asked}\n\n${shownAs(recordedAnswer)}\n${footer}\n\n${idle}`,
       `\u203a ${asked}\n\n${shownAs(recordedAnswer)}\n\n${footer}\n  and more of the answer\n\n${idle}`,
     ]) expect(matchCodexTranscript(shown, [own])).toBeNull();
+  });
+
+  it("matches the retained prompt when the idle composer follows a file link and diagram without a work footer", () => {
+    const question = "How does the other client identify a conversation?";
+    const answer = [
+      "The opening paragraph scrolled away.", "See [src/client.ts](src/client.ts#L1-L22) for the launcher.",
+      "### Thread identity", "```text\n     Server\n       │\n    Terminal\n```",
+      "1. Record the native identifier.\n2. Restore the complete conversation when the client reconnects.",
+    ].join("\n\n");
+    const screen = [
+      `› ${question}`, "", "  See src/client.ts for the launcher.", "", "  ### Thread identity",
+      "", "       Server", "         │", "      Terminal", "", "  1. Record the native identifier.",
+      "  2. Restore the complete conversation when the client reconnects.", "", "", "› Ask Codex to do anything",
+      "  GPT-6.3-Astra medium · ~/project",
+    ].join("\n");
+    const own = { path: "own", text: jsonl(
+      event({ type: "item_completed", turn_id: "one", item: { type: "UserMessage", content: [{ type: "text", text: question }] } }),
+      message("assistant", answer), event({ type: "task_complete", turn_id: "one", last_agent_message: answer }),
+    ) };
+    expect(renderedCodexAnswer(screen, [own])).toBe("own");
+    for (const changed of [
+      screen.replace("client.ts", "other.ts"), screen.replace("│", "┤"), screen.replace(question, "Different question"),
+      screen.replace("Ask Codex to do anything", "draft"), screen.replace("GPT-6.3-Astra medium · ~/project", "unrecognized"),
+    ]) expect(renderedCodexAnswer(changed, [own])).toBeNull();
+    expect(renderedCodexAnswer(screen, [own, { path: "copy", text: own.text.replace("#L1-L22", "#L3") }])).toBeNull();
+  });
+
+  it("pairs a retained question with the rendered end of its finished answer above the idle footer", () => {
+    const question = "Why did the lookup fail three times and what should we do about it?";
+    const end = "The reader needs to distinguish an actual conversation from a copy of the same exchange.";
+    const answer = [
+      "The first paragraph scrolled away.", "| Attempt | Result |\n| --- | --- |\n| First | Missed |",
+      "### Next steps", "- Keep the question\n- Compare the answer", `**Recommendation:** ${end}`,
+    ].join("\n\n");
+    const screen = [
+      `› ${question}`, "", "   Attempt    Result", "  ━━━━━━━━━  ━━━━━━━", "   First      Missed",
+      "", "  ### Next steps", "", "  • Keep the question", "  • Compare the answer",
+      "", `  Recommendation: ${end}`, "", "  Worked for 17s • 10:46", "", "› Ask Codex to do anything", "  GPT-6.3-Astra medium · ~/project",
+    ].join("\n");
+    const ask = (text: string) => event({ type: "item_completed", turn_id: "one", item: { type: "UserMessage", content: [{ type: "text", text }] } });
+    const done = event({ type: "task_complete", turn_id: "one", last_agent_message: answer });
+    const own = { path: "own", text: jsonl(ask(question), message("assistant", answer), done) };
+    expect(renderedCodexAnswer(screen, [own])).toBe("own");
+    for (const changed of [
+      screen.replace(question, "Another question"), screen.replace("First", "Second"),
+      screen.replace("  • Keep", "  └ Keep"), screen.replace("Worked for", "Working for"),
+      screen.replace("› Ask Codex to do anything", "› Another message"), screen.replace(end, "A different ending."),
+    ]) expect(renderedCodexAnswer(changed, [own])).toBeNull();
+    expect(renderedCodexAnswer(screen, [{ path: "missing", text: jsonl(done) }])).toBeNull();
+    expect(renderedCodexAnswer(screen, [own, { path: "quoted", text: jsonl(ask(question + "\n\n" + answer)) }])).toBeNull();
+    expect(renderedCodexAnswer(screen, [own, { path: "other", text: jsonl(ask("Another question"), done) }])).toBeNull();
+    expect(renderedCodexAnswer(screen, [{ ...own, text: own.text + "\n" + jsonl(event({ type: "task_started" })) }])).toBeNull();
+  });
+
+  it("recognizes an idle Codex answer with indented bullets and no work summary", () => {
+    const answer = [
+      "I reproduced the issue. The previous check ran while the terminal was still working.",
+      "I updated [the report](https://example.org/report) and restarted the service.",
+      "**Verified after restart**", "- Chat opened successfully.\n- The original process stayed running.",
+      "The phone display still needs verification.",
+    ].join("\n\n");
+    const screen = [
+      "• I reproduced the issue. The previous check ran while the terminal was still working.",
+      "  I updated the report and restarted the service.", "  Verified after restart",
+      "  • Chat opened successfully.\n  • The original process stayed running.",
+      "  The phone display still needs verification.", "› Ask Codex to do anything",
+    ].join("\n\n");
+    const own = { path: "own", text: jsonl(message("assistant", answer, "final_answer")) };
+    const plain = answer.replace("[the report](https://example.org/report)", "the report");
+    const plainList = { path: "plain", text: jsonl(message("assistant", plain, "final_answer")) };
+    expect(renderedCodexAnswer(screen, [plainList])).toBe("plain");
+    expect(renderedCodexAnswer(screen, [own, plainList])).toBeNull();
+    expect(renderedCodexAnswer(screen, [own])).toBe("own");
+    expect(renderedCodexAnswer(screen.replace("  • Chat opened successfully.\n", ""), [own])).toBeNull();
+    expect(renderedCodexAnswer(screen.replace("  • Chat", "• Chat"), [own])).toBeNull();
+    expect(renderedCodexAnswer(screen.replace("  • Chat", "  └ Chat"), [own])).toBeNull();
+    expect(renderedCodexAnswer(screen.replace("  • Chat", "  ↳ Chat"), [own])).toBeNull();
+    expect(renderedCodexAnswer(screen, [own, { ...own, path: "other" }])).toBeNull();
+  });
+
+  it("matches the complete Codex table and code without a visible work summary", () => {
+    const answer = [
+      "Done. All three updates are live.", "",
+      "| Issue | Change |", "| --- | --- |", "| [#42](https://example.org/42) | Fix the lookup |", "",
+      "To try it:", "", "```bash", "tool sync --include 42", "```", "",
+      "**Verified locally.** Every pending change was applied and the original process continued running.",
+    ].join("\n");
+    const screen = [
+      "• Done. All three updates are live.", "   Issue   Change", "  ━━━━━  ━━━━━━━━━━━━━━",
+      "   #42     Fix the lookup", "  To try it:", "  tool sync --include 42",
+      "  Verified locally. Every pending change was applied and the original process continued running.",
+      "› Ask Codex to do anything",
+    ].join("\n");
+    const own = { path: "own", text: jsonl(message("assistant", answer, "final_answer")) };
+    expect(renderedCodexAnswer(screen, [own])).toBe("own");
+    expect(renderedCodexAnswer(screen.replace("include 42", "include 43"), [own])).toBeNull();
+    expect(renderedCodexAnswer(screen.replace("  tool sync --include 42", ""), [own])).toBeNull();
+    expect(renderedCodexAnswer(screen.replace("• Done.", "› Done."), [own])).toBeNull();
+  });
+
+  it("recognizes web links shown as labels after a collapsed Codex work summary", () => {
+    const answer = (url: string) => `**I checked [the report](${url}).** The latest run covered all the pending changes.\n\nThe remaining checks will finish after the next scheduled build.`;
+    const candidate = (path: string) => ({ path, text: jsonl(message("assistant", answer(`https://example.org/${path}`), "final_answer")) });
+    const shown = "I checked the report. The latest run covered all the pending changes.\n\n  The remaining checks will finish after the next scheduled build.";
+    const screen = `› Check progress\n\n▸ Worked for 7s • 09:55\n\n• ${shown}\n\n› Ask Codex to do anything`;
+    const own = candidate("own");
+    expect(renderedCodexAnswer(screen, [own])).toBe("own");
+    const divided = answer("https://example.org/other").replace("covered all the pending changes", "[covered all the pending changes](https://example.org/a)")
+      .replace("finish after the next scheduled build", "[finish after the next scheduled build](https://example.org/b)");
+    expect(renderedCodexAnswer(screen, [own, { path: "divided", text: jsonl(message("assistant", divided)) }])).toBeNull();
+    expect(renderedCodexAnswer(screen, [own, candidate("another")])).toBeNull();
+    expect(renderedCodexAnswer(screen, [own, { path: "plain", text: jsonl(message("assistant", shown)) }])).toBeNull();
+    expect(renderedCodexAnswer(screen.replace("• I checked", "› I checked"), [own])).toBeNull();
+    expect(renderedCodexAnswer(screen.replace("remaining", "previous"), [own])).toBeNull();
+    expect(renderedCodexAnswer(screen.replace("• I checked", "• Ran echo\n  └ I checked"), [own])).toBeNull();
+    // An older competing answer in a peer (>8 replies back) still makes the rendering ambiguous.
+    const olderPeer = {
+      path: "older-peer",
+      text: jsonl(
+        message("assistant", answer("https://example.org/older"), "final_answer"),
+        ...Array.from({ length: 10 }, (_, idx) => message("assistant", `Later unrelated reply number ${idx + 1}.`, "final_answer")),
+      ),
+    };
+    expect(renderedCodexAnswer(screen, [own, olderPeer])).toBeNull();
+  });
+
+  it("revalidates existing peer rollouts after the pane/process reread in verifyRenderedCodexMatch", async () => {
+    const answer = (url: string) => `**I checked [the report](${url}).** The latest run covered all the pending changes.\n\nThe remaining checks will finish after the next scheduled build.`;
+    const shown = "I checked the report. The latest run covered all the pending changes.\n\n  The remaining checks will finish after the next scheduled build.";
+    const screen = `› Check progress\n\n▸ Worked for 7s • 09:55\n\n• ${shown}\n\n› Ask Codex to do anything`;
+    const ownText = jsonl(message("assistant", answer("https://example.org/own"), "final_answer"));
+    const peerInitial = jsonl(message("assistant", "Unrelated initial answer in peer.", "final_answer"));
+    const peerUpdated = jsonl(message("assistant", answer("https://example.org/peer"), "final_answer"));
+    let peerText = peerInitial;
+    const result = await verifyRenderedCodexMatch({
+      paneId: "p1",
+      processes: "codex:1",
+      screenText: screen,
+      paths: ["own", "peer"],
+      candidates: [{ path: "own", text: ownText }, { path: "peer", text: peerInitial }],
+      open: new Set(["own", "peer"]),
+      home: "/tmp/codex-home",
+      loadedKeys: async () => new Set(["own", "peer"]),
+      historyTail: (path) => path === "own" ? ownText : peerText,
+      shownScreen: (text) => text,
+      readPane: async () => {
+        peerText = peerUpdated;
+        return { text: screen };
+      },
+      readProcesses: async () => ({ key: "codex:1" }),
+    });
+    expect(result).toBeNull();
   });
 
   it("matches an answer that links a file, which Codex shows as the label and a path relative to the cwd", () => {
@@ -1232,7 +1466,7 @@ describe("Codex native call id and state", () => {
   });
 
   it("append and full poll replacement preserve call id and update or omit state", async () => {
-    const { createCodexTranscriptParser } = await import("./codex.ts");
+    const { createCodexTranscriptParser } = await import("./codex-transcript-parser.ts");
     const parser = createCodexTranscriptParser();
     const first = jsonl(message("user", "Plan"), plan("call_a"), plan("call_b"));
     parser.write(first);
@@ -1253,7 +1487,7 @@ describe("Codex native call id and state", () => {
 
 describe("incremental Codex records", () => {
   it("pairs citation-bearing answers across writes and previews without changing earlier snapshots", async () => {
-    const { createCodexTranscriptParser } = await import("./codex.ts");
+    const { createCodexTranscriptParser } = await import("./codex-transcript-parser.ts");
     const parser = createCodexTranscriptParser();
     const text = "Match `<oai-mem-citation>` literally.\nThe answer continues.";
     parser.write(jsonl(event({ type: "agent_message", message: text })));
@@ -1268,7 +1502,7 @@ describe("incremental Codex records", () => {
   });
 
   it("pairs duplicates and tool results across writes without mutating earlier snapshots", async () => {
-    const { createCodexTranscriptParser } = await import("./codex.ts");
+    const { createCodexTranscriptParser } = await import("./codex-transcript-parser.ts");
     const parser = createCodexTranscriptParser();
     const first = jsonl(event({ type: "task_started" }), message("user", "Inspect"), item({ type: "function_call", call_id: "long", name: "exec_command", arguments: '{"cmd":"pwd"}' }));
     parser.write(first);
@@ -1327,6 +1561,24 @@ describe("Codex's store, read whether or not a Codex holds it (#2444)", () => {
         try {
           writer.exec("INSERT INTO threads (id) VALUES ('t2')");
           expect(opened.settled).toThrow(CodexStoreChanged);
+        } finally { writer.close(); }
+      } finally { opened.db.close(); }
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  it("tells a read the store still holds from one a write has spoiled since", () => {
+    const home = mkdtempSync(join(tmpdir(), "ovis-codex-store-"));
+    try {
+      made(home).close();
+      expect(storeUnchanged(undefined)).toBe(true);
+      const opened = openCodexStore(home);
+      try {
+        expect(opened.immutable).toBe(true);
+        expect(storeUnchanged(opened)).toBe(true);
+        const writer = new Database(join(home, "state_5.sqlite"));
+        try {
+          writer.exec("INSERT INTO threads (id) VALUES ('t2')");
+          expect(storeUnchanged(opened)).toBe(false);
         } finally { writer.close(); }
       } finally { opened.db.close(); }
     } finally { rmSync(home, { recursive: true, force: true }); }
@@ -1547,6 +1799,12 @@ describe("a Codex pane whose last answer is shorter than 64 letters and digits (
     expect(footedShortTranscript(shortAnswerScreen(prompt, "ok"), asked, owners)).toBeNull();
   });
 
+  it("takes none while another conversation's answer ends on a turn footer, as a screen pasted into it would", () => {
+    const pasted = { path: other, text: shortTurn("t9", "Paste the last screen.", "Here it is:\n\n  Worked for 2s") };
+    expect(footedShortTranscript(shortAnswerScreen(prompt, "ok"), [...candidates, { path: other, text: shortTurn("t9", "Paste the last screen.", "Here it is.") }], both)).toBe(path);
+    expect(footedShortTranscript(shortAnswerScreen(prompt, "ok"), [...candidates, pasted], both)).toBeNull();
+  });
+
   it("reads nothing from a screen whose turn has not finished, nor from an earlier Codex above the header", () => {
     const screen = shortAnswerScreen(prompt, "ok").replace("  Worked for 1s • 7:05 PM", "");
     expect(footedShortTranscript(screen, candidates, owners)).toBeNull();
@@ -1626,6 +1884,47 @@ describe("a Codex pane whose last answer the screen never shows whole (#3262 cas
     expect(matchCodexTranscript(screen, [{ path, text: finishedOn(said) }])).toBeNull();
     expect(footedTailTranscript(screen, [{ path, text: shortTurn("t1", asked, said) }], owners)).toBeNull();
     expect(footedTailTranscript(screen.replace("• Ran the full", "• We ran the full"), [{ path, text: shortTurn("t1", asked, `We r${said.slice(1)}`) }], owners)).toBe(path);
+  });
+
+  describe("another candidate that said the answer shown", () => {
+    const said = "We ran the full test suite and verified that all checks pass successfully across the migrated legacy records and reports.";
+    const elsewhereAsked = (answer: string) => shortTurn("t2", "Something else entirely?", answer);
+    const bound = (shown: string, otherText: string) => footedTailTranscript(codexTurnScreen(asked, [`• ${shown}`]),
+      [{ path, text: shortTurn("t1", asked, shown) }, { path: other, text: otherText }], both);
+
+    it("counts it in a log line once the line's escapes are read", () => {
+      expect(bound(said, elsewhereAsked("Unrelated answer."))).toBe(path);
+      const escaped = said.replaceAll(" ", "\\n").replaceAll("a", "\\u0061");
+      expect(bound(said, `${elsewhereAsked("Unrelated answer.")}\nlog ${escaped}`)).toBeNull();
+    });
+
+    it("counts it when it said only a stretch from the middle of the answer", () => {
+      const letters = [...said.matchAll(/[\p{L}\p{N}]/gu)].map((found) => found.index);
+      expect(bound(said, elsewhereAsked(said.slice(letters[10], letters[70])))).toBeNull();
+    });
+
+    it("counts it when it differs from the answer shown only in its figures", () => {
+      const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "juliet"];
+      const figured = (from: number) => `${words.map((word, at) => `${word} ${from + at}`).join(" ")}.`;
+      expect(bound(figured(11), elsewhereAsked("Unrelated answer."))).toBe(path);
+      expect(bound(figured(11), elsewhereAsked(figured(31)))).toBeNull();
+    });
+  });
+
+  it("binds an answer older than the last eight only through its footed turn, which a candidate with no prompt still answering holds back", () => {
+    const said = "We ran the full test suite and verified that all checks pass successfully across the migrated legacy records and reports.";
+    const screen = codexTurnScreen(asked, [`\u2022 ${said}`]);
+    // the turn the screen shows, then nine short answers and no later completion: the shown one is not among the last eight
+    const own = { path, text: jsonl(
+      event({ type: "item_completed", turn_id: "t1", item: { type: "UserMessage", content: [{ type: "text", text: asked }] } }),
+      message("assistant", said, "final_answer"),
+      event({ type: "task_complete", turn_id: "t1", last_agent_message: said }),
+      ...Array.from({ length: 9 }, (_, at) => event({ type: "agent_message", message: `Note ${at + 1}.` })),
+    ) };
+    const short = event({ type: "agent_message", message: "Short." });
+    // a completion without a turn's id ends that answer, though it finishes no turn the footer could be
+    expect(matchCodexTranscript(screen, [own, { path: other, text: jsonl(short, event({ type: "task_complete" })) }])).toBe(path);
+    expect(matchCodexTranscript(screen, [own, { path: other, text: jsonl(short) }])).toBeNull();
   });
 
   it("leaves the terminal standing when the screen shows another answer", () => {

@@ -4,10 +4,11 @@ import { Keyboard, Link2, RefreshCw, ShieldAlert } from "lucide-react";
 import "./RelayPanel.css";
 
 import { copyText } from "../lib/clipboard.ts";
-import { ApiError, cancelRelayCode, endPairing, requestRelayCode, requestRelayLink, requestRelayOffer, startPairing, type RelayCode, type RelayOffer } from "../lib/api.ts";
-import { t, useT } from "../lib/i18n.ts";
+import { ApiError, type RelayCode, type RelayOffer } from "@ovis/sdk/host";
+import { cancelRelayCode, endPairing, requestRelayCode, requestRelayLink, requestRelayOffer, startPairing } from "../lib/api.ts";
+import { useT } from "../lib/i18n.ts";
 import { callNative, hasNativePlugin } from "../lib/nativeApp.ts";
-import { announcePairingCode, PAIRING_CODE_EVENT, QR_CODE_ENDED_CHANNEL, tellOtherWindowsQrCodeEnded, type AnnouncedCode, type RelayState } from "../lib/useRelay.ts";
+import { failureText, announcePairingCode, PAIRING_CODE_EVENT, QR_CODE_ENDED_CHANNEL, tellOtherWindowsQrCodeEnded, type AnnouncedCode, type RelayState } from "../lib/useRelay.ts";
 import type { DirectFirewall, RelayStatus } from "../../../../packages/protocol/protocol.ts";
 import { GLOBAL_APP, REGIONAL_APPS } from "../../../../packages/protocol/relay-regions.ts";
 import { decodeOffer } from "../../../../packages/mux/relay-offer.ts";
@@ -17,11 +18,6 @@ import { QrCode } from "./QrCode.tsx";
 import { CommandToCopy } from "./CommandToCopy.tsx";
 import { CompactPair } from "./CompactPair.tsx";
 import { SettingsRow, Toggle } from "./SettingsControls.tsx";
-
-export const failureText = (error: unknown): string => error instanceof ApiError
-  // a machine pairs no device by a code that names no account
-  ? error.code === "machine_profile" ? t("Run ovis add on this machine, then scan its QR code with a signed-in device.") : error.detail
-  : error instanceof Error ? error.message : String(error);
 
 export function statusText(t: ReturnType<typeof useT>, status: RelayStatus): string {
   if (status.blocked === "serve_only") return t("Blocked: OVIS_TAILSCALE_SERVE_ONLY says tailscale serve is the only way in. Unset it on this PC and restart the app.");
@@ -94,8 +90,8 @@ export function RelayDirectRow({ relay, readOnly }: { relay: RelayState; readOnl
 function FirewallLine({ firewall }: { firewall: DirectFirewall }) {
   const t = useT();
   return (
-    <span className="relay-firewall">
-      <span className="relay-firewall-say"><ShieldAlert aria-hidden="true" />{firewall.state === "blocked"
+    <span className="relay-firewall mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs [&_.command-to-copy]:flex-[1_1_14rem]">
+      <span className="relay-firewall-say inline-flex items-center gap-1 [&_svg]:h-[1.1em] [&_svg]:w-[1.1em] [&_svg]:flex-none [&_svg]:text-danger-text"><ShieldAlert aria-hidden="true" />{firewall.state === "blocked"
         ? t("A firewall on this PC is blocking port {port}:", { port: firewall.port })
         : t("A firewall on this PC may be blocking port {port}:", { port: firewall.port })}</span>
       <CommandToCopy command={firewall.command} oneLine />
@@ -139,7 +135,7 @@ function announceFromRelay(code: AnnouncedCode): void {
  * place started; New code ends that code and asks again. `onInAccount`: the PC refused the offer for its account: it is
  * in one by now, or none is named for it.
  */
-export function RelayPairing({ phone = false, compact = false, qrOnly = false, onInAccount, onOffer }: { phone?: boolean; compact?: boolean; qrOnly?: boolean; onInAccount?: () => void; onOffer?: (offer: RelayOffer) => void }) {
+export function RelayPairing({ phone = false, compact = false, qrOnly = false, onInAccount, onOffer }: { phone?: boolean; compact?: boolean; qrOnly?: boolean; onInAccount?: (() => void) | undefined; onOffer?: (offer: RelayOffer) => void }) {
   const t = useT();
   const [offer, setOffer] = useState<RelayOffer | null>(null);
   const [left, setLeft] = useState("");
@@ -519,8 +515,8 @@ function TypedCode({ reset, onMinted }: { reset: number; onMinted: (code: RelayC
         {code !== null && <button type="button" className="btn" disabled={busy} onClick={() => void hide()}>{t("Hide the code")}</button>}
       </div>
       {code !== null && (
-        <div className="relay-typed-code" role="status">
-          <p className="relay-typed-code-value" aria-label={t("Code to type")}>{code.code}</p>
+        <div className="relay-typed-code mt-2" role="status">
+          <p className="relay-typed-code-value font-mono text-pairing font-semibold tracking-[var(--tracking-code)] select-all" aria-label={t("Code to type")}>{code.code}</p>
           <p className="settings-hint">{t("On the other device, open {app}, choose Pair with a code and type it. Expires in {time}. It works once.", { app: new URL(code.app ?? GLOBAL_APP).host, time: left })}</p>
           <p className="settings-hint">{t("That device then shows an ID: pair only if it matches this PC's ID below, every group.")}</p>
         </div>
@@ -557,7 +553,7 @@ function CodelessLink() {
       <div className="phone-actions">
         <button type="button" className="btn" onClick={() => void copy()}><Link2 aria-hidden="true" />{t("Copy a link without a code")}</button>
       </div>
-      {link !== null && <code className="settings-hint relay-codeless-link" ref={linkRef}>{link.url}</code>}
+      {link !== null && <code className="settings-hint relay-codeless-link block wrap-anywhere select-all" ref={linkRef}>{link.url}</code>}
       {note !== null && <p className={note.ok ? "settings-hint" : "settings-hint relay-error"} role={note.ok ? "status" : "alert"}>{note.text}</p>}
     </>
   );

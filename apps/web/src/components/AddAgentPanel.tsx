@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 
 import type { AgentCatalogRow } from "../../../../packages/protocol/agent-catalog.ts";
-import { ApiError, fetchAgentCatalog } from "../lib/api.ts";
+import { ApiError } from "@ovis/sdk/host";
+import { fetchAgentCatalog } from "../lib/api.ts";
 import { addableAgents } from "../lib/agentList.ts";
 import { useT } from "../lib/i18n.ts";
 import { useMachineId } from "../lib/machineContext.tsx";
 import { userErrorMessage, type UserError } from "../lib/userError.ts";
 import { AgentTile } from "./AgentTile.tsx";
-import "./AddAgentPanel.css";
 
 export interface AddAgentPanelProps {
   onReady: (agent: string) => void;
@@ -45,9 +45,9 @@ export function AddAgentPanel({ onReady, onOpenTerminal, onBack }: AddAgentPanel
 
   const failed = Object.values(failures);
   return (
-    <div className="add-agent">
+    <div className="add-agent flex flex-col gap-3">
       {error !== null ? (
-        <p className="field-hint add-agent-error" role="alert">{error.message}{error.detail !== null && <><br /><code>{error.detail}</code></>}</p>
+        <p className="field-hint add-agent-error m-0 text-status-blocked" role="alert">{error.message}{error.detail !== null && <><br /><code>{error.detail}</code></>}</p>
       ) : agents === null ? (
         <p className="field-hint" role="status">{t("Loading…")}</p>
       ) : agents.length === 0 ? (
@@ -64,9 +64,9 @@ export function AddAgentPanel({ onReady, onOpenTerminal, onBack }: AddAgentPanel
           ))}
         </ul>
       )}
-      {failed.length > 0 && <p className="field-hint add-agent-error" role="alert">{failed.join(" ")}</p>}
-      <div className="add-agent-actions">
-        <button type="button" ref={back} className="btn btn-ghost" onClick={onBack}><ArrowLeft aria-hidden="true" />{t("Back")}</button>
+      {failed.length > 0 && <p className="field-hint add-agent-error m-0 text-status-blocked" role="alert">{failed.join(" ")}</p>}
+      <div className="add-agent-actions flex gap-2">
+        <button type="button" ref={back} className="btn btn-ghost inline-flex items-center gap-1.5" onClick={onBack}><ArrowLeft className="h-[15px] w-[15px]" aria-hidden="true" />{t("Back")}</button>
       </div>
     </div>
   );

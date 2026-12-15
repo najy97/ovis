@@ -10,10 +10,10 @@ import { accountDeviceId, newRecordId, signAccountRecord } from "../../../../../
 import type { AddRecord } from "../../../../../packages/crypto/account-records.ts";
 import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
 import { planEnroll, rememberDevice } from "../account/join.ts";
-import { memoryAccountStore, memoryLock, newKey } from "../account/store.ts";
+import { memoryAccountStore, memoryLock, newKey } from "../../../../../packages/account/store.ts";
 import { refusalOf } from "./firstLink.ts";
-import { AccountService } from "../account/service.ts";
-import { AccountServiceUnreachableError } from "../account/service-wire.ts";
+import { AccountService } from "../../../../../packages/account/service.ts";
+import { AccountServiceUnreachableError } from "../../../../../packages/account/service-wire.ts";
 import { SettingsProvider } from "../settings.ts";
 import { setCurrentLanguage, translate } from "../i18n.ts";
 import { ConsentChangedError, createAccountController } from "./accountController.ts";
@@ -22,7 +22,7 @@ import { offerOf } from "./shellState.ts";
 import { keepKnownPcs, knownPcs } from "../account/knownPcs.ts";
 import type { MyPc } from "../account/myPcs.ts";
 import { enrollmentOf, type RelayDevice, type ShellDeviceStore } from "./device.ts";
-import { createShellTestPage } from "./shell.test.tsx";
+import { createShellTestPage } from "./shell.fixture.ts";
 import { RelayTransport } from "./transport.ts";
 import { forgetSavedPc } from "./updateFlow.ts";
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { CommandOutcome, ConversationTurn } from "../../../../packages/protocol/protocol.ts";
 import { translate } from "./i18n.ts";
-import { afterMove, moveCommand, noteCatalogChanges, outcomeChip, outcomeCommand, outcomeLabel, outcomeNote, outcomeResultText, outcomeRows } from "./outcomeChip.ts";
+import { afterMove, moveCommand, noteCatalogChanges, outcomeChip, outcomeCommand, outcomeLabel, outcomeNote, outcomePath, outcomeResultText, outcomeRows } from "./outcomeChip.ts";
 
 const en = (key: string, vars?: Record<string, string | number>): string => translate("en", key, vars);
 
@@ -27,6 +27,15 @@ describe("outcomeNote", () => {
     expect(outcomeNote(en, sent)).toBe("Not attached, sent as plain text: @effect, @review");
     expect(outcomeNote(en, { ...sent, unattached_skills: ["effect"] })).toBe("Not attached, sent as plain text: @effect");
     expect(outcomeNote(en, outcome({ text: "/btw hi", created_at: "2026-10-20T10:00:00Z", state: "terminal-required" }))).toBeNull();
+  });
+});
+
+describe("outcomePath", () => {
+  test("says whether the command went to the agent as data or was typed, and nothing where the bridge does not say", () => {
+    const sent = outcome({ text: "/compact", created_at: "2026-10-20T10:00:00Z" });
+    expect(outcomePath(en, { ...sent, path: "live" })).toBe("Sent to the agent directly");
+    expect(outcomePath(en, { ...sent, path: "typed" })).toBe("Typed into the terminal");
+    expect(outcomePath(en, sent)).toBeNull();
   });
 });
 
@@ -139,6 +148,13 @@ describe("afterMove", () => {
 describe("outcomeRows", () => {
   const earlier = [user("hello", "2026-10-20T09:00:00.000Z"), assistant("hi", "2026-10-20T09:00:05.000Z")];
 
+  test("without outcomes, preserves every turn in order even when timestamps are missing", () => {
+    expect(outcomeRows([user("hello", null), assistant("reply", null)], [])).toEqual([
+      { kind: "turn", index: 0, outcome: null },
+      { kind: "turn", index: 1, outcome: null },
+    ]);
+  });
+
   test("an outcome without a transcript turn yields one provisional row after the turns before its send", () => {
     const sent = outcome({ text: "/btw is this safe?", created_at: "2026-10-20T10:00:00.000Z", state: "terminal-required" });
     const rows = outcomeRows(earlier, [sent]);
@@ -243,7 +259,8 @@ describe("outcomeResultText", () => {
   test("shows no card without a recognized result, whatever text came along", () => {
     expect(outcomeResultText({ ...recognized, evidence: [{ kind: "transcript", at }] }, false)).toBeNull();
     expect(outcomeResultText({ ...recognized, state: "accepted", evidence: [] }, false)).toBeNull();
-    expect(outcomeResultText({ ...recognized, result_text: undefined }, false)).toBeNull();
+    const { result_text: _printed, ...untold } = recognized;
+    expect(outcomeResultText(untold, false)).toBeNull();
     expect(outcomeResultText({ ...recognized, result_text: "" }, false)).toBeNull();
   });
 });

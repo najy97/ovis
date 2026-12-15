@@ -45,13 +45,29 @@ describe("pending target identity", () => {
 function fixture() {
   let now = 1_000;
   let id = 0;
-  const receipts: Array<{ owner: string; pane: string; messages: unknown[]; removed?: unknown[] }> = [];
+  const receipts: Array<{ owner: string; pane: string; messages: unknown[]; removed?: unknown[] | undefined }> = [];
   const queue = new PendingInputs<string, string>((owner, pane, messages, removed) => receipts.push({ owner, pane, messages, removed }), () => now, 100, () => `pending-${++id}`);
   const enqueue = (request: number, owner = "a", pane = "p1", text = `message ${request}`) => queue.enqueue(owner, pane, request, text, "lease", { agent: "claude", terminalId: "t1", session: null });
   return { queue, receipts, enqueue, advance: (ms: number) => { now += ms; queue.expire(); } };
 }
 
 describe("bridge pending input", () => {
+  it("publishes the unverified launch even when another hold would offer Send now (#6696)", () => {
+    const { queue, receipts } = fixture();
+    const unverifiedLaunch = { code: "first_message_unverified", message: "Check Codex before sending." };
+    const unattended = { code: "first_message_unattended", message: "The page left." };
+    const changed = { code: "pending_target_changed", message: "The target changed." };
+    const identity = { agent: "codex", terminalId: "t1", session: null };
+    const item = queue.enqueue("a", "p1", 1, "first", "lease", { ...identity, unverifiedLaunch }, true, false, unattended);
+    expect(receipts.at(-1)?.messages).toMatchObject([{ error: unverifiedLaunch }]);
+    queue.rehold(item, changed);
+    expect(item.message.error).toEqual(changed);
+    expect(receipts.at(-1)?.messages).toMatchObject([{ error: unverifiedLaunch }]);
+
+    queue.enqueue("a", "p2", 2, "other", "lease", identity, true, false, unattended);
+    expect(queue.list("a", "p2")).toMatchObject([{ error: unattended }]);
+  });
+
   it("holds the pane when a joined turn behind a review-only Send now never shows working, rather than releasing its queue (#4838)", () => {
     const { queue, enqueue, advance } = fixture();
     queue.status("p1", "working");
@@ -432,6 +448,44 @@ describe("bridge pending input", () => {
     expect(item.message.state).toBe("held");
     f.queue.status("p1", "working"); f.queue.status("p1", "idle");
     expect(f.queue.next("p1")).toBeNull();
+  });
+
+  it("retains accepted follow-ups across a long disconnect and delivers one per turn in order", () => {
+    const { queue, enqueue, advance } = fixture();
+    queue.status("p1", "working");
+    const first = enqueue(1), second = enqueue(2);
+    const stopped = enqueue(3);
+    queue.close("a", item => item !== stopped);
+    queue.hold("a", "p1");
+    queue.close("a");
+    expect(stopped.message.state).toBe("held");
+    advance(600_000);
+    expect(queue.list("a", "p1").map(row => row.text)).toEqual([first.message.text, second.message.text]);
+    expect(queue.next("p1")).toBeNull();
+    queue.status("p1", "idle");
+    expect(queue.next("p1")).toBe(first);
+    expect(queue.claim(first, true)).toBe(true);
+    queue.committing(first);
+    queue.settle(first);
+    queue.status("p1", "idle");
+    expect(queue.next("p1")).toBeNull();
+    queue.status("p1", "working");
+    queue.status("p1", "idle");
+    expect(queue.next("p1")).toBe(second);
+    queue.holdPane("p1", { code: "pane_not_found", message: "Gone" });
+    expect(queue.next("p1")).toBeNull();
+  });
+
+  it("keeps recovered rows separate from a new connection's request numbers", () => {
+    const { queue, enqueue } = fixture();
+    const original = enqueue(1);
+    queue.close("a", () => true);
+    queue.resume("b", "p1", item => item === original);
+    expect(queue.list("a", "p1")).toEqual([]);
+    expect(queue.list("b", "p1")).toMatchObject([{ id: original.message.id, request_id: 0, state: "queued" }]);
+    const fresh = enqueue(1, "b", "p1", "different request");
+    expect(fresh.message.id).not.toBe(original.message.id);
+    expect(queue.list("b", "p1").map(row => row.text)).toEqual(["message 1", "different request"]);
   });
 
   it("marks loss during input uncertain and never retries an ambiguous commit", () => {

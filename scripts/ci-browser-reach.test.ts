@@ -21,7 +21,9 @@ function namedPaths(sources: string[]): Map<string, Set<string>> {
   const named = new Map<string, Set<string>>();
   const name = (literal: string, file: string): void => {
     const path = literal.replace(/^(\.\.?\/)+/, "").replace(/^\//, "").replace(/\/$/, "");
-    for (const candidate of [path, `${dirname(file)}/${path}`].map((written) => posix.normalize(written))) {
+    // a literal that starts with ./ or ../ is also read from the naming file's own folder, as an import is
+    const relative = /^\.\.?\//.test(literal) ? [`${dirname(file)}/${literal.replace(/\/$/, "")}`] : [];
+    for (const candidate of [...new Set([path, `${dirname(file)}/${path}`, ...relative].map((written) => posix.normalize(written)))]) {
       if (path === "" || candidate === "." || candidate.startsWith("..") || !existsSync(join(root, candidate))) continue;
       const key = statSync(join(root, candidate)).isDirectory() ? `${candidate}/x` : candidate;
       (named.get(key) ?? named.set(key, new Set()).get(key)!).add(file);
@@ -106,9 +108,19 @@ describe("a pull request's reach into the browser jobs", () => {
     "scripts/conventions.test.ts": ["scripts/demo-server.ts"],
   };
 
+  it("reads a path a script names relative to its own folder, `../` included", () => {
+    const named = namedPaths(["scripts/check/isolation.ts"]);
+    for (const path of ["scripts/disposable-config.ts", "scripts/test-shell.ts", "scripts/check/process-groups.ts"]) expect(named.get(path), path).toEqual(new Set(["scripts/check/isolation.ts"]));
+  });
+
   it("leaves out no path that a browser job's script names", () => {
     const lane = serialBrowserScripts();
-    const sources = [...new Set([...lane, "apps/web/vite.config.ts", "scripts/build-cache.ts", "scripts/ci-browser-parallel.ts", "scripts/ci-browser.sh", "scripts/demo-server.ts", "scripts/test-herdr.ts", "scripts/test-shell.ts", "scripts/ci-chromium.sh", "scripts/ci-ffmpeg.sh", "scripts/check.ts"])].filter((file) => existsSync(join(root, file)));
+    // a script that runs as parts (scripts/script-parts.ts): each part's entry file imports it
+    const whole = lane.flatMap((entry) => [...readFileSync(join(root, entry), "utf8").matchAll(/import\("\.\/([\w.-]+\.ts)"\)/g)].map((match) => `scripts/${match[1]!}`));
+    const sources = [...new Set([...lane, ...whole, "apps/web/vite.config.ts", "scripts/build-cache.ts", "scripts/ci-browser-parallel.ts", "scripts/ci-browser.sh", "scripts/demo-server.ts", "scripts/test-herdr.ts", "scripts/test-shell.ts", "scripts/ci-chromium.sh", "scripts/ci-ffmpeg.sh", "scripts/check.ts", "scripts/check/isolation.ts",
+      // the parts scripts/ui-regression.ts and scripts/file-viewer-regression.ts run from files of their own
+      "scripts/ui-composer-regression.ts", "scripts/ui-workspaces-regression.ts", "scripts/ui-parts-regression.ts",
+      "scripts/file-viewer-reader-regression.ts", "scripts/file-viewer-panel-regression.ts", "scripts/file-viewer-transitions-regression.ts"])].filter((file) => existsSync(join(root, file)));
     expect(lane.length).toBeGreaterThan(100);
     const named = namedPaths(sources);
     for (const script of lane) (named.get(script) ?? named.set(script, new Set()).get(script)!).add("scripts/ci-browser.sh");
@@ -125,7 +137,7 @@ describe("a pull request's reach into the browser jobs", () => {
   it("leaves out, for a change to the server alone, no script that loads or names a file of the server", () => {
     const demoOnly = demoOnlyScripts(serialBrowserScripts());
     expect(demoOnly.length).toBeGreaterThan(50);
-    for (const live of ["scripts/pane-mute-demo-regression.ts", "scripts/agent-skill-menu-demo-regression.ts", "scripts/boot-loading-demo-regression.ts", "scripts/core-kept-grid-demo-regression.ts"]) {
+    for (const live of ["scripts/pane-mute-part1-demo-regression.ts", "scripts/agent-skill-menu-part1-demo-regression.ts", "scripts/boot-loading-demo-regression.ts", "scripts/core-kept-grid-demo-regression.ts"]) {
       expect(demoOnly).not.toContain(live);
     }
     const loaded = new Set(demoOnly.flatMap((script) => [...importClosure(root, script).files]));

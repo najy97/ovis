@@ -2,7 +2,7 @@
  * A directory opened without following a link and held, and the entries inside it opened through the
  * very directory held, never by walking a path again: what the held object is (its identity) and where
  * it is now (its path) are asked of the open object itself. omp's blob reads stand on it (codex-images.ts
- * openBlob, conversation.ts ompBlobIdentity), so nothing swapped in a directory's place, or above it,
+ * openBlob, transcript-paths.ts ompBlobIdentity), so nothing swapped in a directory's place, or above it,
  * a link or another directory, can stand in for the one held.
  *
  * Linux reaches an entry through the held descriptor's /proc/self/fd link and names the descriptor by
@@ -16,7 +16,8 @@ import { join } from "node:path";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 
 export interface Held {
-  stat(): { identity: string; file: boolean; size: number };
+  /** `uid`: its owner, where the platform has one (not Windows) */
+  stat(): { identity: string; file: boolean; size: number; uid?: bigint };
   path(): string | null;
   /**
    * Whether the held object is the one `path` names now: no link or other directory stands between.
@@ -33,11 +34,29 @@ export function heldOpenPlatform(platform: NodeJS.Platform): boolean {
   return platform === "linux" || platform === "darwin" || platform === "win32";
 }
 
-/** The directory `path`, opened as a directory and not through a link at its last component, and held. */
-export function openHeldDirectory(path: string): Held {
-  if (process.platform === "win32") return WindowsHeld.directory(path);
-  const fd = openSync(path, DIRECTORY_FLAGS);
-  return process.platform === "darwin" ? new DarwinHeld(fd) : new LinuxHeld(fd);
+/** The kernel the calls go to, as it is at load: a test that names another platform still runs on this one. */
+const KERNEL = process.platform;
+
+/**
+ * The directory `path`, opened as a directory and not through a link at its last component, and held. `walk`: held
+ * only to reach entries through it, as an open by path passes it, so it and the directories opened through it need
+ * search permission alone, as a path's open does: on Linux by O_PATH, on macOS by O_SEARCH where reading is refused.
+ * Windows opens them as any other.
+ */
+export function openHeldDirectory(path: string, walk = false): Held {
+  if (KERNEL === "win32") return WindowsHeld.directory(path);
+  if (KERNEL === "darwin") {
+    try { return new DarwinHeld(openSync(path, DIRECTORY_FLAGS), walk); } catch (error) {
+      if (!walk) throw error;
+      return new DarwinHeld(openSync(path, DIRECTORY_FLAGS | DARWIN_O_EXEC), true);
+    }
+  }
+  return new LinuxHeld(openSync(path, walk ? WALK_FLAGS : DIRECTORY_FLAGS), walk);
+}
+
+/** Whether entries can be opened through `held`: Linux opens them through its /proc/self/fd link, which needs procfs. */
+export function heldWalkable(held: Held): boolean {
+  return KERNEL !== "linux" || held.path() !== null;
 }
 
 /** One entry's own name: never a path or a parent, and on Windows no stream of a file (`:`) either. */
@@ -50,6 +69,9 @@ function entryName(name: string): string {
 /** O_NONBLOCK, so a FIFO put where a file was is not waited on; O_NOFOLLOW, so a link there is refused. */
 const FILE_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const DIRECTORY_FLAGS = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
+/** Linux's O_PATH (state-folder.ts): a handle that names a directory, to look up its entries, without reading it. */
+const O_PATH = 0o10000000;
+const WALK_FLAGS = O_PATH | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
 
 abstract class DescriptorHeld implements Held {
   constructor(protected readonly fd: number) {}
@@ -58,7 +80,7 @@ abstract class DescriptorHeld implements Held {
   isAt(path: string): boolean { return this.path() === path; }
   stat() {
     const stat = fstatSync(this.fd, { bigint: true });
-    return { identity: `${stat.dev}:${stat.ino}`, file: stat.isFile(), size: Number(stat.size) };
+    return { identity: `${stat.dev}:${stat.ino}`, file: stat.isFile(), size: Number(stat.size), uid: stat.uid };
   }
   read(buffer: Buffer, offset: number, length: number, position: number): number {
     return readSync(this.fd, buffer, offset, length, position);
@@ -68,16 +90,24 @@ abstract class DescriptorHeld implements Held {
 
 /** Linux: the held descriptor's /proc/self/fd link names it and leads into it. */
 class LinuxHeld extends DescriptorHeld {
+  constructor(fd: number, private readonly walk = false) { super(fd); }
   path(): string | null {
     try { return readlinkSync(`/proc/self/fd/${this.fd}`); } catch { return null; }
   }
   open(name: string, as: "directory" | "file"): Held {
-    return new LinuxHeld(openSync(`/proc/self/fd/${this.fd}/${entryName(name)}`, as === "directory" ? DIRECTORY_FLAGS : FILE_FLAGS));
+    const directory = as === "directory";
+    const flags = !directory ? FILE_FLAGS : this.walk ? WALK_FLAGS : DIRECTORY_FLAGS;
+    return new LinuxHeld(openSync(`/proc/self/fd/${this.fd}/${entryName(name)}`, flags), directory && this.walk);
   }
 }
 
 /** macOS's O_CLOEXEC (sys/fcntl.h), which node:fs does not export there: a descriptor opened by openat is not handed to a child. */
 const DARWIN_O_CLOEXEC = 0x0100_0000;
+/**
+ * macOS's O_EXEC (sys/fcntl.h), with O_DIRECTORY its O_SEARCH: a directory held to look entries up in, not to read. Asked
+ * only after a read open is refused, so a kernel that knows no such flag walks as before; a link there is still refused.
+ */
+const DARWIN_O_EXEC = 0x4000_0000;
 /** getattrlist(2)'s ATTR_BIT_MAP_COUNT and ATTR_CMN_FULLPATH. */
 const ATTR_BIT_MAP_COUNT = 5;
 const ATTR_CMN_FULLPATH = 0x0800_0000;
@@ -97,6 +127,7 @@ function openLibSystem() {
 
 /** macOS: openat(2) opens through the held descriptor, and fgetattrlist(2) names it. */
 class DarwinHeld extends DescriptorHeld {
+  constructor(fd: number, private readonly walk = false) { super(fd); }
   path(): string | null {
     const symbols = libSystem ??= openLibSystem();
     const request = Buffer.alloc(24);
@@ -112,9 +143,12 @@ class DarwinHeld extends DescriptorHeld {
   }
   open(name: string, as: "directory" | "file"): Held {
     const symbols = libSystem ??= openLibSystem();
-    const fd = symbols.openat(this.fd, Buffer.from(`${entryName(name)}\0`), (as === "directory" ? DIRECTORY_FLAGS : FILE_FLAGS) | DARWIN_O_CLOEXEC);
+    const entry = Buffer.from(`${entryName(name)}\0`);
+    const directory = as === "directory";
+    let fd = symbols.openat(this.fd, entry, (directory ? DIRECTORY_FLAGS : FILE_FLAGS) | DARWIN_O_CLOEXEC);
+    if (fd < 0 && directory && this.walk) fd = symbols.openat(this.fd, entry, DIRECTORY_FLAGS | DARWIN_O_EXEC | DARWIN_O_CLOEXEC);
     if (fd < 0) throw new Error(`openat refused ${name}`);
-    return new DarwinHeld(fd);
+    return new DarwinHeld(fd, directory && this.walk);
   }
 }
 
@@ -147,6 +181,41 @@ const openNtdll = () => dlopen(join(system32(), "ntdll.dll"), {
 }).symbols;
 let windows: { kernel: ReturnType<typeof openKernel>; ntdll: ReturnType<typeof openNtdll> } | undefined;
 const windowsApi = () => windows ??= { kernel: openKernel(), ntdll: openNtdll() };
+
+const FILE_OPEN_IF = 3;
+
+/**
+ * Opens the entry `name` of the directory `root` is a handle on, by NtCreateFile relative to that handle, so no path is
+ * looked up again and nothing put in the directory's place since reaches it; never through a reparse point (the entry
+ * itself is opened, which a caller checks), a file made where there is none when `create` says so. Returns the handle.
+ */
+export function openUnderWindowsDirectory(root: bigint, name: string, { access, share, as, create }: { access: number; share: number; as: "directory" | "file"; create: boolean }): bigint {
+  const units = Buffer.from(entryName(name), "utf16le");
+  // one allocation, passed to the call itself, holds the structures and the name they point into:
+  // a pointer written into a buffer keeps nothing alive, so a separate name could be collected first
+  const attributes = Buffer.alloc(OBJECT_ATTRIBUTES_SIZE + UNICODE_STRING_SIZE + units.byteLength);
+  const base = BigInt(ptr(attributes));
+  units.copy(attributes, OBJECT_ATTRIBUTES_SIZE + UNICODE_STRING_SIZE);
+  // OBJECT_ATTRIBUTES { ULONG Length, HANDLE RootDirectory, PUNICODE_STRING ObjectName, ULONG Attributes, ... }
+  attributes.writeUInt32LE(OBJECT_ATTRIBUTES_SIZE, 0);
+  attributes.writeBigInt64LE(root, 8);
+  attributes.writeBigUInt64LE(base + BigInt(OBJECT_ATTRIBUTES_SIZE), 16);
+  attributes.writeUInt32LE(OBJ_CASE_INSENSITIVE, 24);
+  // then UNICODE_STRING { USHORT Length, USHORT MaximumLength, PWSTR Buffer }
+  attributes.writeUInt16LE(units.byteLength, OBJECT_ATTRIBUTES_SIZE);
+  attributes.writeUInt16LE(units.byteLength, OBJECT_ATTRIBUTES_SIZE + 2);
+  attributes.writeBigUInt64LE(base + BigInt(OBJECT_ATTRIBUTES_SIZE + UNICODE_STRING_SIZE), OBJECT_ATTRIBUTES_SIZE + 8);
+  const opened = Buffer.alloc(8), status = Buffer.alloc(16);
+  const directory = as === "directory";
+  const result = windowsApi().ntdll.NtCreateFile(opened, access, attributes, status, null, 0, share, create ? FILE_OPEN_IF : FILE_OPEN,
+    (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE) | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, null, 0);
+  const handle = opened.readBigInt64LE(0);
+  if (result !== 0) {
+    if (handle !== 0n) windowsApi().kernel.CloseHandle(handle);
+    throw new Error(`NtCreateFile refused ${name}: 0x${(result >>> 0).toString(16)}`);
+  }
+  return handle;
+}
 
 /**
  * An absolute Windows path as its root (`C:\`, or a share's `\\server\share\`) and the names below it,
@@ -265,31 +334,11 @@ class WindowsHeld implements Held {
   }
 
   open(name: string, as: "directory" | "file"): WindowsHeld {
-    const units = Buffer.from(entryName(name), "utf16le");
-    // one allocation, passed to the call itself, holds the structures and the name they point into:
-    // a pointer written into a buffer keeps nothing alive, so a separate name could be collected first
-    const attributes = Buffer.alloc(OBJECT_ATTRIBUTES_SIZE + UNICODE_STRING_SIZE + units.byteLength);
-    const base = BigInt(ptr(attributes));
-    units.copy(attributes, OBJECT_ATTRIBUTES_SIZE + UNICODE_STRING_SIZE);
-    // OBJECT_ATTRIBUTES { ULONG Length, HANDLE RootDirectory, PUNICODE_STRING ObjectName, ULONG Attributes, ... }
-    attributes.writeUInt32LE(OBJECT_ATTRIBUTES_SIZE, 0);
-    attributes.writeBigInt64LE(this.handle, 8);
-    attributes.writeBigUInt64LE(base + BigInt(OBJECT_ATTRIBUTES_SIZE), 16);
-    attributes.writeUInt32LE(OBJ_CASE_INSENSITIVE, 24);
-    // then UNICODE_STRING { USHORT Length, USHORT MaximumLength, PWSTR Buffer }
-    attributes.writeUInt16LE(units.byteLength, OBJECT_ATTRIBUTES_SIZE);
-    attributes.writeUInt16LE(units.byteLength, OBJECT_ATTRIBUTES_SIZE + 2);
-    attributes.writeBigUInt64LE(base + BigInt(OBJECT_ATTRIBUTES_SIZE + UNICODE_STRING_SIZE), OBJECT_ATTRIBUTES_SIZE + 8);
-    const opened = Buffer.alloc(8), status = Buffer.alloc(16);
     const directory = as === "directory";
-    const result = windowsApi().ntdll.NtCreateFile(opened, (directory ? FILE_LIST_DIRECTORY | FILE_TRAVERSE : FILE_READ_DATA) | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-      attributes, status, null, 0, FILE_SHARE_ALL, FILE_OPEN,
-      (directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE) | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT, null, 0);
-    const handle = opened.readBigInt64LE(0);
-    if (result !== 0) {
-      if (handle !== 0n) windowsApi().kernel.CloseHandle(handle);
-      throw new Error(`NtCreateFile refused ${name}: 0x${(result >>> 0).toString(16)}`);
-    }
+    const handle = openUnderWindowsDirectory(this.handle, name, {
+      access: (directory ? FILE_LIST_DIRECTORY | FILE_TRAVERSE : FILE_READ_DATA) | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+      share: FILE_SHARE_ALL, as, create: false,
+    });
     return WindowsHeld.checked(handle, as);
   }
 

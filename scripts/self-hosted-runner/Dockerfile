@@ -5,8 +5,11 @@ ARG RUNNER_VERSION=2.338.2
 ARG RUNNER_SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 ARG GH_VERSION=2.102.0
 ARG GH_SHA256=bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386
-# Keep in sync with playwright-core in bun.lock.
-ARG PLAYWRIGHT_VERSION=1.63.0
+# The image carries the Chromium of every playwright-core version listed here; playwright-core in bun.lock must be one
+# of them (scripts/self-hosted-runner.test.ts). A bump lists the old and the new version until every runner runs the
+# new image and the lockfile has moved (README "Playwright bump"), then drops the old one: each extra version is one
+# more Chromium.
+ARG PLAYWRIGHT_VERSIONS="1.63.0 1.65.2"
 ARG BUN_VERSION=1.4.4
 ARG BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
 ARG NODE_VERSION=22.23.3
@@ -54,6 +57,20 @@ RUN curl -fsSL -o /tmp/herdr \
  && install -m 0755 /tmp/herdr /usr/local/bin/herdr \
  && rm /tmp/herdr
 
+# Pre-baked checksum-pinned herdr-core archives for ci.yml's herdr-core-live job so self-hosted runs
+# skip actions/cache network restores (ci.yml still verifies sha256sum on every run).
+RUN mkdir -p /opt/hc-archives \
+ && for entry in \
+      "0.1.17:82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877" \
+      "0.1.18:5b2f97cb4b2a9d7a6b2cc5942628203ed9fbb7cc0c2b4b09ad8a6f5648e246b7" \
+      "0.1.23:c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d"; do \
+      v="${entry%%:*}"; sha="${entry#*:}"; \
+      curl -fsSL --retry 3 "https://releases.herdr.dev/core/${v}/herdr-core-linux-x86_64.tar.gz" -o "/opt/hc-archives/${v}.tar.gz" \
+      && echo "${sha}  /opt/hc-archives/${v}.tar.gz" | sha256sum -c - \
+      || exit 1; \
+    done \
+ && chmod -R a+rX /opt/hc-archives
+
 RUN useradd --create-home --uid 1001 --shell /bin/bash runner \
  && mkdir -p /home/runner/actions-runner \
  && curl -fsSL -o /tmp/runner.tar.gz \
@@ -73,9 +90,13 @@ RUN useradd --create-home --uid 1001 --shell /bin/bash runner \
  && rm -rf /var/lib/apt/lists/* \
  && chown -R runner:runner /home/runner
 
-# Chromium and its system libraries are installed as root at build time so jobs never need sudo.
-RUN bunx playwright-core@${PLAYWRIGHT_VERSION} install-deps chromium \
- && bunx playwright-core@${PLAYWRIGHT_VERSION} install chromium \
+# Chromium and its system libraries are installed as root at build time so jobs never need sudo. Each install would
+# delete the browsers of the versions installed before it (Playwright's browser GC), so the GC is off.
+RUN for version in ${PLAYWRIGHT_VERSIONS}; do \
+      bunx "playwright-core@${version}" install-deps chromium \
+      && PLAYWRIGHT_SKIP_BROWSER_GC=1 bunx "playwright-core@${version}" install chromium \
+      || exit 1; \
+    done \
  && chmod -R a+rX "${PLAYWRIGHT_BROWSERS_PATH}" \
  && rm -rf /root/.bun /root/.cache /var/lib/apt/lists/*
 
@@ -98,6 +119,15 @@ RUN apt-get update \
  && chmod -R a+rX /opt/rustup /opt/cargo \
  && rustc --version && cargo --version && cargo fmt --version && cargo clippy --version \
  && rustup target list --installed | grep -qx x86_64-unknown-linux-musl
+
+# Pre-baked checksum-pinned static ffmpeg archive for scripts/ci-ffmpeg.sh so self-hosted
+# browser-other shards skip 40 MB GitHub downloads (ci-ffmpeg.sh still verifies sha256sum every run).
+RUN mkdir -p /opt/ffmpeg-static/b6.1.1 \
+ && curl -fsSL --retry 3 \
+      "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz" \
+      -o /opt/ffmpeg-static/b6.1.1/ffmpeg.gz \
+ && echo "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa  /opt/ffmpeg-static/b6.1.1/ffmpeg.gz" | sha256sum -c - \
+ && chmod -R a+rX /opt/ffmpeg-static
 
 # Jobs check out under /w: check.ts puts herdr's socket under the workspace's .ci/, and a unix
 # socket path is limited to about 100 bytes (the default _work under actions-runner is too long).

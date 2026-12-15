@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { AccountView } from "./shellState.ts";
-import { memoryAccountStore, type AccountSession, type AccountStore } from "../account/store.ts";
+import { memoryAccountStore, type AccountSession, type AccountStore } from "../../../../../packages/account/store.ts";
 import { createAccountController } from "./accountController.ts";
 import type { ShellDeviceStore } from "./device.ts";
-import { createShellTestPage } from "./shell.test.tsx";
+import { createShellTestPage } from "./shell.fixture.ts";
 
 // The front page's list of the account's PCs while another tab signs in as someone else, or out, between two reads:
 // the rows of the earlier sign-in are never drawn under the one stored now, whichever read fails or hangs.

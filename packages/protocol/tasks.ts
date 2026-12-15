@@ -6,8 +6,11 @@ export interface OmoTask {
   /** the category or agent type it ran as */
   category: string | null;
   model: string | null;
-  /** `lost`: OmO's process that ran it is gone, or the pane no longer runs the Claude Code session that started it */
-  status: "running" | "completed" | "failed" | "cancelled" | "lost";
+  /**
+   * `lost`: OmO's process that ran it is gone, or the pane no longer runs the Claude Code session that started it.
+   * `ended`: it has ended (OmO no longer lists it running), with no result told.
+   */
+  status: "running" | "completed" | "failed" | "cancelled" | "lost" | "ended";
   started_at: string | null;
   ended_at: string | null;
   turns: number | null;
@@ -53,7 +56,7 @@ export interface OmoActivity {
 
 /**
  * GET /api/pane/background-agent?pane_id=&agent_id=: what a running Claude Code subagent's own
- * transcript holds now, read-only and bounded (apps/host/agents/claude/claude-subagents.ts backgroundAgentDetail),
+ * transcript holds now, read-only and bounded (apps/host/agents/claude/claude-subagent-detail.ts backgroundAgentDetail),
  * or an OpenCode subagent's child session (apps/host/agents/opencode/opencode-subagents.ts opencodeAgentDetail):
  * the prompt it was dispatched with, then its prose and the tools it called, as text. The read
  * covers the start of its file (the prompt) and its end (recent activity): `truncated` when the

@@ -11,6 +11,7 @@ const FORK_GUARD = "github.event.pull_request && github.event.pull_request.head.
 const LIGHT = `\${{ ${FORK_GUARD} || fromJSON(github.ref == 'refs/heads/main' && vars.CI_MAIN_SELF_HOSTED_LABELS || vars.CI_LIGHT_LABELS || vars.CI_SELF_HOSTED_LABELS || '["self-hosted","self-hosted-ovis"]') }}`;
 // ci.yml's heavy Linux jobs: scripts/ci-runner-route.sh keeps forks hosted (scripts/ci-runner-route.test.ts)
 const ROUTED = "${{ fromJSON(needs.changes.outputs.linux) }}";
+const ROUTED_BROWSER = "${{ contains(fromJSON(needs.changes.outputs.hosted_shards || '[]'), matrix.shard) && 'ubuntu-24.04' || fromJSON(needs.changes.outputs.linux) }}";
 // Fast checks: the Linux jobs' runner, or CI_FAST_SELF_HOSTED_LABELS only when those name ovis-vm (never a fork's)
 const ROUTED_FAST = "${{ fromJSON(needs.changes.outputs.fast) }}";
 // Integration tests: the Linux jobs' runner, or CI_INTEGRATION_SELF_HOSTED_LABELS' while their queue is short (never a fork's)
@@ -66,6 +67,7 @@ function forkSafe(job: Job & { strategy?: { matrix?: { include?: { os?: unknown 
   if (runsOn === LIGHT || runsOn === HOSTED_ONLY_LIGHT) return "light";
   if (runsOn === MAC || runsOn === hostedOnly("macos-15", MAC)) return "mac";
   if (runsOn === ROUTED || runsOn === hostedOnly("ubuntu-24.04", ROUTED)) return "routed";
+  if (runsOn === hostedOnly("ubuntu-24.04", ROUTED_BROWSER)) return "routed (browser)";
   if (runsOn === ROUTED_FAST || runsOn === hostedOnly("ubuntu-24.04", ROUTED_FAST)) return "routed (fast)";
   if (runsOn === ROUTED_INTEGRATION || runsOn === hostedOnly("ubuntu-24.04", ROUTED_INTEGRATION)) return "routed (integration)";
   if (runsOn === HC_LIVE || runsOn === hostedOnly("ubuntu-24.04", HC_LIVE)) return "herdr-core live";
@@ -227,7 +229,7 @@ describe("ci.yml's hosted_only input", () => {
       expect(prefix, `${id}: runs-on starts with the hosted_only prefix`).not.toBeNull();
       const label = prefix![1]!;
       const before = `\${{ ${inner.slice(prefix![0].length)} }}`;
-      expect([LIGHT, MAC, ROUTED, ROUTED_FAST, ROUTED_INTEGRATION, ROUTED_RUST, ROUTED_WINDOWS, HC_LIVE, HOOK], `${id}: behind the prefix, the expression it had`).toContain(before);
+      expect([LIGHT, MAC, ROUTED, ROUTED_BROWSER, ROUTED_FAST, ROUTED_INTEGRATION, ROUTED_RUST, ROUTED_WINDOWS, HC_LIVE, HOOK], `${id}: behind the prefix, the expression it had`).toContain(before);
       expect(GITHUB_HOSTED_LABELS).toContain(label);
       for (const context of ownRuns) expect([id, evaluateValue(runsOn, context)]).toEqual([id, evaluateValue(before, context)]);
       for (const context of ownRuns) expect([id, evaluateValue(runsOn, called(context))]).toEqual([id, label]);
@@ -247,7 +249,7 @@ describe("ci.yml's hosted_only input", () => {
         if (step.uses?.startsWith("actions/cache")) {
           const condition = /^(.+) && !inputs\.hosted_only$/.exec(step.if ?? "");
           expect(condition, `${id}: ${step.uses} skipped under hosted_only`).not.toBeNull();
-          expect([id, condition![1]]).toEqual([id, id === "herdr-core-live" ? "needs.changes.outputs.draft != 'true'" : "needs.changes.outputs.draft != 'true' && runner.environment != 'self-hosted'"]);
+          expect([id, condition![1]]).toEqual([id, "needs.changes.outputs.draft != 'true' && runner.environment != 'self-hosted'"]);
           for (const context of ownRuns) expect(evaluateValue(step.if, context, true)).toBe(evaluateValue(condition![1], context, true));
           for (const context of ownRuns) expect(evaluateValue(step.if, called(context), true)).toBe(false);
         }
@@ -281,7 +283,7 @@ describe("ci.yml's hosted_only input", () => {
       cache("rust-pty-host", "save"),
       runner("herdr-core-live", "ubuntu-24.04", HC_LIVE),
       cache("herdr-core-live", "restore"),
-      "jobs.herdr-core-live.steps.hc-cache.if: needs.changes.outputs.draft != 'true' && !inputs.hosted_only",
+      "jobs.herdr-core-live.steps.hc-cache.if: needs.changes.outputs.draft != 'true' && runner.environment != 'self-hosted' && !inputs.hosted_only",
       runner("fast", "ubuntu-24.04", ROUTED_FAST),
       cache("fast", "save"),
       runner("integration", "ubuntu-24.04", ROUTED_INTEGRATION),
@@ -289,7 +291,7 @@ describe("ci.yml's hosted_only input", () => {
       runner("browser-main", "ubuntu-24.04", ROUTED),
       cache("browser-main", "save"),
       `jobs.browser-main.steps.${PLAYWRIGHT}`,
-      runner("browser-other", "ubuntu-24.04", ROUTED),
+      runner("browser-other", "ubuntu-24.04", ROUTED_BROWSER),
       cache("browser-other", "save"),
       `jobs.browser-other.steps.${PLAYWRIGHT}`,
       runner("integration-browser", "ubuntu-24.04", LIGHT),

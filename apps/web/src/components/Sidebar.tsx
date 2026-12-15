@@ -1,5 +1,5 @@
 import { tally, usageCounters } from "../lib/usageCounters.ts";
-import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent } from "react";
 import { Bot, ChevronDown, ChevronRight, Ellipsis, Folder, FolderOpen, GitBranch, History, Pencil, Pin, PinOff, Plus, Terminal, Trash2, X } from "lucide-react";
 
 import "./Sidebar.css";
@@ -23,8 +23,9 @@ import { focusWorkspaceListToggle } from "../lib/focus.ts";
 import { folderName, isHomeTitle, unsaidLine } from "../lib/paneName.ts";
 import { useT } from "../lib/i18n.ts";
 import { userErrorMessage } from "../lib/userError.ts";
+import { RosterPane, RosterPanes, useRosterStore } from "../lib/rosterStore.ts";
 import { rosterPanes } from "../lib/dagPane.ts";
-import { useSidebarActivity } from "../lib/sidebarActivity.tsx";
+import { useSidebarStatus } from "../lib/sidebarActivity.tsx";
 import { filterWorkspaceGroups, machineFilter } from "../lib/sidebarFilter.ts";
 import { useSidebarFilter } from "../lib/sidebarFilterContext.ts";
 import { showsWorkspaceTree, useSettings } from "../lib/settings.ts";
@@ -39,25 +40,45 @@ import { isBackgroundWorkspace, placeBlock, splitBackgroundGroups, workspaceMove
 import { worktreeLabel } from "../lib/worktreeName.ts";
 import { lastViewedPane, rememberViewedPane } from "../lib/lastViewedPane.ts";
 import { agentTabName, paneMark, sidebarAgents, workspaceAgentLabels, type SidebarAgent } from "../lib/sidebarAgents.ts";
+import { shownTabLabels, subscribeTabLabels } from "../lib/tabLabels.ts";
+import { customTabLabel, hasAgentConversationTitle, learnedAgentTitle } from "../lib/tabName.ts";
 import { PANE_DRAG_TYPE, paneDragData } from "../lib/split.ts";
 import { paneDrag } from "../lib/paneDrag.ts";
 import { publishWorkspaceRows, workspaceRows } from "../lib/adjacentTarget.ts";
 import { currentSidebarPins, pinnedGroupIds, pinnedWorkspaceIds, pruneWorkspacePins, reorderWorkspacePins, setSidebarPins, splitPinnedGroups, subscribeSidebarPins, toggleSidebarPin, workspacePinKey, type WorkspaceGroup } from "../lib/sidebarPins.ts";
 import { worktreeCollapsedKey, storedWorktreeCollapsed, agentsFoldKey, storedAgentsFolded, backgroundFoldKey, storedBackgroundFolded, displayPaneTitle, RestoreErrorBadge, StatusBadge, BackgroundBadge, PlanBadge, ContextBadge, compactWorktreeName, sameName, compactBranch, onRowContextMenu } from "./SidebarParts.tsx";
+import { paneAfterClose } from "../lib/paneAfterClose.ts";
+import { optimisticRoster, useOptimisticSnapshot } from "../lib/optimisticRoster.ts";
+import { invalidateWorktreeListing, prefetchAgentKinds, prefetchWorktreeListing } from "../lib/dialogCache.ts";
+import { EMPTY_AGENTS, EMPTY_PANES, EMPTY_TABS, indexAgentsByWorkspace, indexPaneCountByTab, indexPanesByWorkspace, indexTabsByWorkspace } from "../lib/sidebarIndex.ts";
+import { cancelHoverPrefetch, immediatePanePrefetch, scheduleHoverPrefetch, warmPaneSwitch } from "../lib/hoverPrefetch.ts";
+import { cn } from "./ui/cn.ts";
+
+const FILTER_NOTE_CLASS = "sidebar-filter-note flex-none py-0 px-[var(--space-1)] [border:var(--hairline)_solid_var(--border-strong)] rounded-sm text-text-dim text-md font-[var(--fw-medium)] leading-[calc(var(--fs-md)+var(--space-1))] whitespace-nowrap";
+const PANE_META_CLASS = "sidebar-pane-meta absolute inset-y-0 right-0 inline-flex items-center justify-center flex-none w-[var(--space-6)] [&>.sidebar-status]:basis-full [&>.sidebar-status]:w-full";
+const INLINE_ERROR_CLASS = "sidebar-inline-error m-0 pt-[var(--space-1)] pr-[var(--space-2)] pb-[var(--space-2)] pl-[var(--side-box)] text-status-blocked text-xs [overflow-wrap:anywhere]";
+const PINNED_LABEL_CLASS = "sidebar-pinned-label relative z-[1] flex items-center justify-center mt-[var(--space-1)] mx-0 mb-[calc(var(--fs-meta)*var(--lh-tight)/-2)] text-text-dim text-meta font-[var(--fw-semibold)] tracking-[var(--tracking-caps)] leading-[var(--lh-tight)] uppercase pointer-events-none";
+const PINNED_LABEL_SPAN_CLASS = "inline-flex items-center gap-[var(--space-1)] px-[var(--space-2)] bg-nav [&_svg]:flex-none [&_svg]:w-[1em] [&_svg]:h-[1em]";
+const PINNED_LIST_CLASS = "sidebar-pinned pt-[var(--space-2)] px-[var(--space-1)] pb-[var(--space-1)] [border:var(--hairline)_solid_var(--border-hairline)] rounded-lg [&+ul]:mt-[var(--space-2)]";
+const WORKSPACE_LIST_CLASS = "workspace-list m-0 p-0 list-none";
+const FILTER_DIM_TEXT = "[.machine-group:not(.is-offline)_&]:text-text-dim";
+const FILTER_DIM_MARK = "[.machine-group:not(.is-offline)_&]:text-text-dim [.machine-group:not(.is-offline)_&_.agent-mark]:text-text-dim";
+const DROP_BEFORE_CLASS = "[box-shadow:inset_0_calc(2*var(--hairline))_0_var(--accent)]";
+const DROP_AFTER_CLASS = "[box-shadow:inset_0_calc(-2*var(--hairline))_0_var(--accent)]";
 
 const ERROR_NOTE_MS = 5000;
 
 export { paneTitle };
 
 interface InlineError {
-  workspaceId?: string;
+  workspaceId?: string | undefined;
   message: string;
   detail: string | null;
 }
 
 /** `workspaces`: Move to workspace… turned the menu into its second level, the workspaces the tab can go to */
-interface AgentMenuState { anchor: HTMLElement; point?: { x: number; y: number }; previousFocus?: HTMLElement | null; paneId: string; title: string; place: string | null; workspaces?: boolean }
-interface MenuState { anchor: HTMLElement; point?: { x: number; y: number }; previousFocus?: HTMLElement | null; workspace: WorkspaceInfo; title: string; place: string }
+interface AgentMenuState { anchor: HTMLElement; point?: { x: number; y: number } | undefined; previousFocus?: HTMLElement | null | undefined; paneId: string; title: string; place: string | null; workspaces?: boolean }
+interface MenuState { anchor: HTMLElement; point?: { x: number; y: number } | undefined; previousFocus?: HTMLElement | null | undefined; workspace: WorkspaceInfo; title: string; place: string }
 /**
  * What a close takes, read from a roster: the workspace, with a group close the repository's other
  * workspaces as herdr finds them when it closes, and every pane in them by id.
@@ -74,8 +95,8 @@ function closeScope(shown: SessionSnapshot | null, workspaceId: string, group: b
   return { workspaceId, group, workspaces, panes };
 }
 
-interface ConfirmState { title: string; body: string; action?: string; run: () => Promise<void>;
-  closes?: CloseScope; escalation?: { label: string; code: string; run: () => Promise<void> } }
+interface ConfirmState { title: string; body: string; action?: string; run: () => void | Promise<void>;
+  closes?: CloseScope | undefined; escalation?: { label: string; code: string; run: () => void | Promise<void> } }
 
 export interface SidebarProps {
   snapshot: SessionSnapshot | null;
@@ -83,25 +104,28 @@ export interface SidebarProps {
   selectedPaneId: string | null;
   actions: AppActions;
   /** this device only watches: the row's menu offers no earlier sessions, which the server refuses it */
-  watching?: boolean;
+  watching?: boolean | undefined;
   /** an agent row's own items (Pin, Lock, named groups, Mute alerts), from the state the Agents list changes too (agentOwnMenu.ts) */
   agentOwnItems?: (paneId: string) => RowMenuItem[];
 }
 
-export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = false, agentOwnItems }: SidebarProps) {
+export const Sidebar = memo(function Sidebar({ snapshot: rawSnapshot, online, selectedPaneId, actions, watching = false, agentOwnItems }: SidebarProps) {
   const t = useT();
   const { settings } = useSettings();
   const twoLine = settings.sidebarRows === "two";
+  const firstLines = useSyncExternalStore(subscribeTabLabels, shownTabLabels, shownTabLabels);
   // Settings → Appearance → Agents under workspaces, and always with the sidebar switch's Workspaces: that list alone
   // would show no agent at all, where Better Sidebar's Spaces tab lists what runs under each space
   const agentTree = showsWorkspaceTree(settings);
   const machineId = useMachineId();
+  const snapshot = useOptimisticSnapshot(machineId, rawSnapshot);
   const pressPane = useContext(PanePressContext);
   // what the PC's herdr answers for its workspaces (lib/machineContext.tsx): herdr-core has no worktrees, and
   // renames and reorders them only where Ovis keeps its layout
   const { rename: renameOffered, move: moveOffered, arrange, worktrees: worktreesOffered } = useAppLayout();
-  const activity = useSidebarActivity();
-  const { closeWorkspace, listWorktrees, moveWorkspace, readWorktreeInventory, removeWorktree, renameWorkspace } = useMachineApi();
+  const sidebarStatus = useSidebarStatus();
+  const store = useRosterStore();
+  const { closeWorkspace, fetchAgentKinds, listWorktrees, moveWorkspace, readWorktreeInventory, removeWorktree, renameWorkspace } = useMachineApi();
   const historyOffered = useSessionHistoryOffered(online);
   const loadingWords = useAnnouncedText(snapshot ? null : t("Loading workspaces…"));
   const { repositoryWorkspaces, notCheckout } = useRepositoryWorkspaces({ machineId, snapshot, online, watching, offered: worktreesOffered, listWorktrees, readWorktreeInventory });
@@ -238,7 +262,11 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
     return workspaceOrder.map((id) => byId.get(id)).filter((workspace): workspace is WorkspaceInfo => workspace !== undefined);
   }, [snapshot, workspaceOrder]);
   const roster = useMemo(() => rosterPanes(snapshot?.panes ?? [], selectedPaneId), [snapshot?.panes, selectedPaneId]);
+  const panesByWorkspace = useMemo(() => indexPanesByWorkspace(roster), [roster]);
+  const tabsByWorkspace = useMemo(() => indexTabsByWorkspace(snapshot?.tabs ?? []), [snapshot?.tabs]);
+  const paneCountByTab = useMemo(() => indexPaneCountByTab(snapshot?.panes ?? []), [snapshot?.panes]);
   const agentRows = useMemo(() => sidebarAgents(snapshot), [snapshot]);
+  const agentsByWorkspace = useMemo(() => indexAgentsByWorkspace(agentRows), [agentRows]);
   const agentByPane = useMemo(() => new Map(agentRows.map((entry) => [entry.pane.pane_id, entry])), [agentRows]);
   const tabById = useMemo(() => new Map((snapshot?.tabs ?? []).map((tab) => [tab.tab_id, tab])), [snapshot?.tabs]);
   const tabOrder = useMemo(() => new Map((snapshot?.tabs ?? []).map((tab, index) => [tab.tab_id, index])), [snapshot?.tabs]);
@@ -250,8 +278,8 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
   const shownGroups = useMemo(() => splitPinnedGroups(worktreeGroups, pinnedIds, (workspace) => workspace.workspace_id), [worktreeGroups, pinnedIds]);
   const visibleGroups = useMemo(() => filtered === null ? shownGroups : { pinned: filterWorkspaceGroups(shownGroups.pinned, filtered.workspaces), rest: filterWorkspaceGroups(shownGroups.rest, filtered.workspaces) }, [shownGroups, filtered]);
   const inSight = (group: WorkspaceGroup<WorkspaceInfo>): boolean => [group.workspace, ...group.children].some((member) => member.workspace_id === viewedWorkspaceId
-    || (online && rollupStatus(roster.filter((pane) => pane.workspace_id === member.workspace_id).map((pane) => activity.status(machineId, pane))) === "blocked"));
-  const drawnGroup = (group: WorkspaceGroup<WorkspaceInfo>): boolean => roster.some((pane) => pane.workspace_id === group.workspace.workspace_id);
+    || (online && rollupStatus((panesByWorkspace.get(member.workspace_id) ?? EMPTY_PANES).map((pane) => sidebarStatus(machineId, store.pane(machineId, pane)))) === "blocked"));
+  const drawnGroup = (group: WorkspaceGroup<WorkspaceInfo>): boolean => (panesByWorkspace.get(group.workspace.workspace_id)?.length ?? 0) > 0;
   const worktreeIds = new Set(worktreeGroups.flatMap((group) => group.children.map((child) => child.workspace_id)));
   type Parts = { people: WorkspaceGroup<WorkspaceInfo>[]; background: WorkspaceGroup<WorkspaceInfo>[]; shown: WorkspaceGroup<WorkspaceInfo>[] };
   const parts = (groups: WorkspaceGroup<WorkspaceInfo>[]): Parts => {
@@ -260,6 +288,8 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
     const drawn = background.filter(drawnGroup);
     return { people, background: drawn, shown: backgroundFolded ? drawn.filter(inSight) : drawn };
   };
+  const visibleBackground = () => backgroundApart && backgroundFolded ? parts(visibleGroups.rest).shown.map((group) => group.workspace.workspace_id).join("\n") : "";
+  useSyncExternalStore(store.subscribe, visibleBackground, visibleBackground);
   const visibleParts = parts(visibleGroups.rest);
   const movableParts = parts(shownGroups.rest);
   const drawnRows = workspaceRows([...visibleGroups.pinned, ...visibleParts.people, ...visibleParts.shown], (group) => worktreesFolded(group.workspace.worktree?.repo_key ?? "", group.children), viewedWorkspaceId ?? null).join("\n");
@@ -300,7 +330,7 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
 
   const noteError = (message: string, workspaceId?: string, detail: string | null = null): void => setInlineError({ message, workspaceId, detail });
 
-  const currentPane = (workspace: WorkspaceInfo, panes: PaneInfo[]): PaneInfo => {
+  const currentPane = (workspace: WorkspaceInfo, panes: readonly PaneInfo[]): PaneInfo => {
     const pick = (id: string | null | undefined) => (id ? panes.find((pane) => pane.pane_id === id) : undefined);
     return pick(selectedPaneId)
       ?? pick(lastViewedPane("workspace", machineId, workspace.workspace_id))
@@ -330,11 +360,11 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
   // in tab/pane order to keep them reachable (#3884). A workspace without agents stays a direct-select leaf row.
   const workspaceWorkers = (workspace: WorkspaceInfo, workspacePanes: readonly PaneInfo[]): SidebarAgent[] => {
     if (!agentTree) return [];
-    const workspaceAgents = agentRows.filter((entry) => entry.pane.workspace_id === workspace.workspace_id);
+    const workspaceAgents = agentsByWorkspace.get(workspace.workspace_id) ?? EMPTY_AGENTS;
     if (workspaceAgents.length === 0) return [];
     const agents = filtered === null ? workspaceAgents : workspaceAgents.filter((entry) => filtered.panes.has(entry.pane.pane_id));
     const shells = workspacePanes.filter((candidate) => !agentByPane.has(candidate.pane_id) && (filtered === null || filtered.panes.has(candidate.pane_id)));
-    if (shells.length === 0) return agents;
+    if (shells.length === 0) return [...agents];
     const tabCount = snapshot?.tabs.length ?? 0;
     const paneCount = snapshot?.panes.length ?? 0;
     return [
@@ -364,7 +394,7 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
     if (agentMenu === null) return;
     if (online && agentMenu.anchor.isConnected && snapshot?.panes.some((pane) => pane.pane_id === agentMenu.paneId)) return;
     setAgentMenu(null);
-  });
+  }, [agentMenu, online, snapshot]);
   const agentMenuItems = (state: AgentMenuState): RowMenuItem[] => {
     const pane = snapshot?.panes.find((candidate) => candidate.pane_id === state.paneId);
     if (!pane) return [];
@@ -400,8 +430,41 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
   };
 
   // A close takes the workspace with it, so it asks first, as herdr's ui.confirm_close does.
-  const leave = async (close: () => Promise<void>): Promise<void> => {
+  // Non-escalating closes tombstone immediately, switch selection to the fallback pane, dismiss
+  // the dialog right away, and roll back cleanly with an inline error if the request fails.
+  const selectFallbackBeforeClose = (closingWorkspaceIds: readonly string[]): void => {
+    const before = snapshotRef.current;
+    if (!before || !selectedPaneId) return;
+    const closingSet = new Set(closingWorkspaceIds);
+    const activePane = before.panes.find((pane) => pane.pane_id === selectedPaneId);
+    if (!activePane || !closingSet.has(activePane.workspace_id)) return;
+    const after = optimisticRoster.applyToSnapshot(machineId, before);
+    const fallback = paneAfterClose(before, after, selectedPaneId, null, (scope, id) => lastViewedPane(scope, machineId, id));
+    if (fallback) actions.selectPane(fallback, false);
+  };
+  const leaveOptimistic = (closingWorkspaceIds: readonly string[], repoKey: string | undefined, close: () => Promise<void>): void => {
+    const handle = optimisticRoster.tombstoneWorkspaces(machineId, closingWorkspaceIds);
+    selectFallbackBeforeClose(closingWorkspaceIds);
+    setConfirm(null);
+    focusWorkspaceListToggle();
+    void close().then(
+      () => {
+        handle.commit();
+        if (repoKey) invalidateWorktreeListing(machineId, { repoKey });
+      },
+      (reason: unknown) => {
+        handle.rollback();
+        const failure = userErrorMessage(reason);
+        noteError(failure.message, closingWorkspaceIds[0], failure.detail);
+      },
+    );
+  };
+  const leave = async (closingWorkspaceIds: readonly string[], repoKey: string | undefined, close: () => Promise<void>): Promise<void> => {
     await close();
+    const handle = optimisticRoster.tombstoneWorkspaces(machineId, closingWorkspaceIds);
+    handle.commit();
+    selectFallbackBeforeClose(closingWorkspaceIds);
+    if (repoKey) invalidateWorktreeListing(machineId, { repoKey });
     setConfirm(null);
     focusWorkspaceListToggle();
   };
@@ -437,9 +500,9 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
         body: t("The folder at {path} is deleted and the workspace closes. The branch stays.", { path: workspace.worktree?.checkout_path ?? "" }),
         action: t("Delete"),
         // the folder this question shows goes with the delete: a server whose workspace names another by now refuses it
-        run: () => leave(async () => { await removeWorktree({ workspace_id: workspace.workspace_id, ...confirmedCheckout }); }),
+        run: () => leave([workspace.workspace_id], repoKey, async () => { await removeWorktree({ workspace_id: workspace.workspace_id, ...confirmedCheckout }); }),
         // git refuses a checkout with unsaved changes: the refusal shows, and the action becomes a forced one
-        escalation: { label: t("Delete anyway"), code: "dirty_worktree_requires_force", run: () => leave(async () => { await removeWorktree({ workspace_id: workspace.workspace_id, force: true, ...confirmedCheckout }); }) },
+        escalation: { label: t("Delete anyway"), code: "dirty_worktree_requires_force", run: () => leave([workspace.workspace_id], repoKey, async () => { await removeWorktree({ workspace_id: workspace.workspace_id, force: true, ...confirmedCheckout }); }) },
       }),
     }] : [];
     const closeItem: RowMenuItem = { id: "close", label: t("Close workspace"), icon: X, danger: true, divider: true, run: () => setConfirm({
@@ -451,14 +514,14 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
           : (worktrees.length === 1 ? "{n} panes and {m} worktree workspace close with it; the agents in them stop, and the checkout stays." : "{n} panes and {m} worktree workspaces close with it; the agents in them stop, and the checkouts stay."), { n: paneCount, m: worktrees.length })
         : t(paneCount === 1 ? "{n} pane closes with it, and the agent in it stops." : "{n} panes close with it, and the agents in them stop.", { n: paneCount }))
         + (otherHeads ? ` ${t("The other workspaces open on this repository's main checkout close too.")}` : ""),
-      run: () => leave(() => closeWorkspace(workspace.workspace_id, sameRepo.length > 0)),
+      run: () => leaveOptimistic(closes, repoKey, () => closeWorkspace(workspace.workspace_id, sameRepo.length > 0)),
     }) };
     // the fold the row's click works: its worktrees' while it draws them, else its agents' (a group pinned apart, or
     // one the filter keeps without its worktrees, draws none)
     const rowWorktrees = [...visibleGroups.pinned, ...visibleGroups.rest].find((group) => group.workspace.workspace_id === workspace.workspace_id)?.children ?? [];
     const repoFold = repoKey !== undefined && rowWorktrees.length > 0;
     const folded = repoFold && worktreesFolded(repoKey, rowWorktrees);
-    const ownWorkers = workspaceWorkers(workspace, roster.filter((candidate) => candidate.workspace_id === workspace.workspace_id));
+    const ownWorkers = workspaceWorkers(workspace, panesByWorkspace.get(workspace.workspace_id) ?? EMPTY_PANES);
     const agentsAway = ownWorkers.length > 0 && agentsFolded(workspace.workspace_id, ownWorkers);
     const pinned = pinnedIds.includes(workspace.workspace_id);
     return [
@@ -489,7 +552,7 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
     if (alive && menu.anchor.isConnected) return;
     setMenu(null);
     focusWorkspaceListToggle();
-  });
+  }, [menu, snapshot]);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const editingRef = useRef({ workspace: editingWorkspaceId });
@@ -650,12 +713,22 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
     moveVisible(workspaceId, event.key === "ArrowUp" ? -1 : 1);
   };
 
-  const renderAgentRow = (entry: SidebarAgent) => {
-    const { pane, agent } = entry;
+  const renderAgentRow = (entry: SidebarAgent) => <RosterPane key={entry.pane.pane_id} machineId={machineId} pane={entry.pane}>{(pane) => {
+    const agent = entry.agent && store.agent(machineId, entry.agent);
     const isAgent = agentByPane.has(pane.pane_id);
     const selected = pane.pane_id === selectedPaneId;
-    const title = pane.label?.trim() || agent?.title?.trim() || pane.title?.trim() || displayPaneTitle(pane);
-    const tabName = agentTabName(entry.tab, snapshot?.tabs.filter((tab) => tab.workspace_id === pane.workspace_id) ?? [], t);
+    const workspaceTabs = tabsByWorkspace.get(pane.workspace_id) ?? EMPTY_TABS;
+    const tabPlace = entry.tab ? workspaceTabs.findIndex((candidate) => candidate.tab_id === entry.tab!.tab_id) + 1 || entry.tab.number : undefined;
+    const customTab = entry.tab ? customTabLabel(entry.tab, tabPlace) : null;
+    const distinctCustomTab = customTab !== null && customTab !== entry.workspace.label ? customTab : null;
+    const singlePaneTab = (paneCountByTab.get(pane.tab_id) ?? 1) === 1;
+    const ownTitle = pane.label?.trim() || agent?.title?.trim() || pane.title?.trim() || displayPaneTitle(pane);
+    const hasLabel = Boolean(pane.label?.trim());
+    const learnedTitle = isAgent && !hasLabel && settings.autoTabNames ? learnedAgentTitle(pane, ownTitle, machineId, firstLines, entry.canonicalAgent) : null;
+    const hasOwnTitle = hasLabel || (isAgent && hasAgentConversationTitle(pane, ownTitle, machineId, entry.canonicalAgent));
+    const tabDrivenTitle = isAgent && !hasLabel && distinctCustomTab !== null && (singlePaneTab || (!hasOwnTitle && learnedTitle === null)) ? distinctCustomTab : null;
+    const title = tabDrivenTitle ?? learnedTitle ?? ownTitle;
+    const tabName = agentTabName(entry.tab, workspaceTabs, t);
     const name = agent?.name?.trim() || null;
     const place = [...new Set([name, tabName])].filter((part): part is string => part !== null && part !== title).join(" · ") || null;
     const kind = isAgent ? (entry.agentLabel ?? entry.canonicalAgent) : t("Shell");
@@ -664,44 +737,48 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
     const agentMenuOpen = agentMenu?.paneId === pane.pane_id;
     const toggleAgentMenu = (anchor: HTMLElement, point?: { x: number; y: number }, previousFocus?: HTMLElement | null): void =>
       setAgentMenu(agentMenuOpen ? null : { anchor, point, previousFocus, paneId: pane.pane_id, title, place });
-    return <li key={pane.pane_id} className={`workspace-agent${selected ? " is-selected" : ""}${context ? " is-filter-context" : ""}`} data-agent-pane={pane.pane_id}
+    return <li className={cn("workspace-agent group/wa relative flex items-center rounded-md transition-[background-color] duration-[var(--dur-fast)] ease-out motion-reduce:transition-none", selected ? "is-selected bg-[var(--side-selected)]" : online && "hover:bg-[var(--side-hover)]", context && "is-filter-context")} data-agent-pane={pane.pane_id}
       onMouseDownCapture={(event) => { if (online && (event.button === 2 || (event.button === 0 && event.ctrlKey))) event.preventDefault(); }}
       onContextMenu={online ? (event) => onRowContextMenu(event, toggleAgentMenu) : undefined}>
-      <button type="button" className="workspace-agent-select" disabled={!online} aria-current={selected ? "true" : undefined}
-        title={[...new Set([title, kind, name, tabName, pane.cwd].filter(Boolean))].join(" — ")}
+      <button type="button" className="workspace-agent-select relative flex flex-auto items-center gap-[var(--space-2)] w-full min-w-0 min-h-[var(--side-row)] py-0 pr-[var(--space-6)] pl-[var(--agent-indent)] border-0 rounded-md bg-transparent text-text text-left cursor-pointer [&>.sidebar-mark]:me-[calc(-1*var(--space-2))] focus-visible:outline-offset-[var(--ring-offset)] focus-visible:scroll-my-[calc(var(--ring-offset)+var(--space-1))] disabled:cursor-default" disabled={!online} aria-current={selected ? "true" : undefined}
+        title={[...new Set([title, title !== ownTitle ? ownTitle : null, kind, name, tabName, pane.cwd].filter(Boolean))].join(" — ")}
         draggable={online && !coarsePointer}
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = "move";
           event.dataTransfer.setData(PANE_DRAG_TYPE, paneDragData({ machineId, paneId: pane.pane_id }));
         }}
-        onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey && !selected && pane.agent != null) pressPane?.(machineId, pane.pane_id); }}
+        onPointerEnter={() => { if (online && !selected && pane.agent != null) scheduleHoverPrefetch(`sidebar-agent:${machineId}:${pane.pane_id}`, () => warmPaneSwitch(pressPane, machineId, pane.pane_id)); }}
+        onPointerLeave={() => cancelHoverPrefetch()}
+        onFocus={() => { if (online && !selected && pane.agent != null) scheduleHoverPrefetch(`sidebar-agent:${machineId}:${pane.pane_id}`, () => warmPaneSwitch(pressPane, machineId, pane.pane_id)); }}
+        onBlur={() => cancelHoverPrefetch()}
+        onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey && !selected && pane.agent != null) immediatePanePrefetch(pressPane, machineId, pane.pane_id); }}
         onClick={() => actions.selectPane(pane.pane_id)}
       >
-        <span className="sidebar-mark" aria-hidden="true">{mark !== null ? <AgentMark agent={mark} size={18} /> : <Terminal />}</span>
+        <span className={cn("sidebar-mark", selected && "text-text", context && FILTER_DIM_MARK)} aria-hidden="true">{mark !== null ? <AgentMark agent={mark} size={18} /> : <Terminal />}</span>
         {kind && kind !== title && <span className="visually-hidden">{kind}: </span>}
-        <span className="workspace-agent-title">{title}</span>
-        {place && <span className="workspace-agent-place">{place}</span>}
-        {context && selected && <span className="sidebar-filter-note">{t("Selected")}</span>}
+        <span className={cn("workspace-agent-title flex-[0_1_auto] min-w-[calc(4*var(--space-4))] overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-md", selected ? "text-text-strong font-[var(--fw-selected)]" : "text-text-dim", context && FILTER_DIM_TEXT)}>{title}</span>
+        {place && <span className="workspace-agent-place flex-[0_1000_auto] min-w-0 overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-text-dim text-xs">{place}</span>}
+        {context && selected && <span className={FILTER_NOTE_CLASS}>{t("Selected")}</span>}
         {/* the counts give way before the title in a narrow sidebar: cut at the row's trailing cell, never over it */}
-        <span className="workspace-agent-badges">
+        <span className="workspace-agent-badges inline-flex flex-[0_1000_auto] items-center min-w-0 overflow-hidden">
           <BackgroundBadge count={online ? pane.background_tasks : 0} />
           <PlanBadge plan={online ? pane.plan : undefined} />
           <ContextBadge context={online && settings.sidebarContext ? pane.context : undefined} />
         </span>
-        <span className="sidebar-pane-meta">{online && pane.restore_error ? <RestoreErrorBadge reason={pane.restore_error} /> : isAgent ? <StatusBadge compact status={online ? activity.status(machineId, pane) : undefined} /> : null}</span>
+        <span className={PANE_META_CLASS}>{online && pane.restore_error ? <RestoreErrorBadge reason={pane.restore_error} /> : isAgent ? <StatusBadge compact status={online ? sidebarStatus(machineId, pane) : undefined} /> : null}</span>
       </button>
-      {online && <div className="workspace-agent-actions">
+      {online && <div className={cn("workspace-agent-actions flex items-center flex-none", agentMenuOpen ? "w-auto overflow-visible opacity-100 visible" : "w-0 overflow-hidden opacity-0 invisible group-focus-within/wa:w-auto group-focus-within/wa:overflow-visible group-focus-within/wa:opacity-100 group-focus-within/wa:visible group-hover/wa:w-auto group-hover/wa:overflow-visible group-hover/wa:opacity-100 group-hover/wa:visible [@media(pointer:coarse)]:w-auto [@media(pointer:coarse)]:overflow-visible [@media(pointer:coarse)]:opacity-100 [@media(pointer:coarse)]:visible")}>
         <button type="button" className="sidebar-row-action row-menu-toggle" aria-label={t("More for {title}", { title })} aria-haspopup={sheet ? "dialog" : "menu"} aria-expanded={agentMenuOpen} onClick={(event) => toggleAgentMenu(event.currentTarget)}>
           <Ellipsis aria-hidden="true" />
         </button>
       </div>}
     </li>;
-  };
+  }}</RosterPane>;
 
   const renderWorkspaceRow = (workspace: WorkspaceInfo, children: WorkspaceInfo[] = [], nested = false, drop?: "before" | "after") => {
-    const panes = roster.filter((pane) => pane.workspace_id === workspace.workspace_id);
+    const panes = panesByWorkspace.get(workspace.workspace_id) ?? EMPTY_PANES;
     if (panes.length === 0) return null;
-    const pane = currentPane(workspace, panes);
+    const initialPane = currentPane(workspace, panes);
     const allWorkers = workspaceWorkers(workspace, panes);
     const selected = panes.some((candidate) => candidate.pane_id === selectedPaneId);
     const repoKey = workspace.worktree?.repo_key;
@@ -719,7 +796,7 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
     const tailBranch = compact ? compactBranch(branchTitle) : null;
     const branchTail = tailBranch !== null && branchTitle !== null && !sameName(branchTitle, rowTitle) && tailBranch !== worktreeLabel(shownTitle) ? tailBranch : null;
     const branchNote = branchTitle && branchTitle !== workspace.label ? branchTitle : null;
-    const paths = [...new Set([workspace.worktree?.checkout_path, pane.cwd].filter((path): path is string => Boolean(path)))];
+    const paths = [...new Set([workspace.worktree?.checkout_path, initialPane.cwd].filter((path): path is string => Boolean(path)))];
     const context = filtered !== null && !filtered.matchedWorkspaces.has(workspace.workspace_id);
     const collapsed = children.length > 0 && repoKey !== undefined && worktreesFolded(repoKey, children);
     const repoFold = children.length > 0 && repoKey !== undefined;
@@ -734,27 +811,35 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
     const toggleFold = (): void => { if (repoFold) toggleWorktrees(repoKey, collapsed); else toggleAgents(workspace.workspace_id, agentsAway); };
     // a folded group's parent stands for its worktrees too, as herdr's collapsed parent does:
     // a checkout that waits or has finished must not hide behind the fold
-    const statusPanes = collapsed ? [...panes, ...children.flatMap((child) => roster.filter((candidate) => candidate.workspace_id === child.workspace_id))] : panes;
-    // Two lines lead with the workspace's name, as herdr's sidebar does, and say under it what the pane it opens is on;
-    // a shell's "~" (its home folder) names nothing, nor does the pane id a pane without a title falls back to
-    const shownPaneTitle = displayPaneTitle(pane);
-    const saysPane = shownPaneTitle !== pane.pane_id && (Boolean(pane.label?.trim()) || !isHomeTitle(shownPaneTitle));
-    const place = twoLine ? unsaidLine(rowTitle, [saysPane ? shownPaneTitle : null, secondaryBranch, pane.cwd ? folderName(pane.cwd) : null]) : null;
-    const foldedCount = (collapsed ? children.filter((child) => !roster.some((candidate) => candidate.workspace_id === child.workspace_id && candidate.pane_id === selectedPaneId)).length : 0)
+    const statusPanes = collapsed ? [...panes, ...children.flatMap((child) => panesByWorkspace.get(child.workspace_id) ?? EMPTY_PANES)] : panes;
+    const foldedCount = (collapsed ? children.filter((child) => child.workspace_id !== viewedWorkspaceId).length : 0)
       + (agentsAway ? allWorkers.length : 0);
     const editingWorkspace = editingWorkspaceId === workspace.workspace_id;
     // a row that cannot move still drags its pane into half of the pane area; on herdr-core only the move is off
     const placed = fixedIds.has(workspace.workspace_id) || stillIds.has(workspace.workspace_id) || filtered !== null;
     const fixed = placed || !arrange;
-    const filterNote = context && selected ? <span className="sidebar-filter-note">{t("Selected")}</span> : null;
+    const filterNote = context && selected ? <span className={FILTER_NOTE_CLASS}>{t("Selected")}</span> : null;
     const menuOpen = menu?.workspace.workspace_id === workspace.workspace_id;
     const contentsId = `${rosterId}-worktrees-${encodeURIComponent(workspace.workspace_id)}`;
     const unfolded = children.length > 0 && repoKey !== undefined && !collapsed;
-    const face = <WorkspaceFavicon root={workspace.worktree?.checkout_path ?? pane.cwd ?? null} fallback={<span className="sidebar-mark workspace-folder" aria-hidden="true">{unfolded ? <FolderOpen /> : <Folder />}</span>} />;
+    const face = <WorkspaceFavicon root={workspace.worktree?.checkout_path ?? initialPane.cwd ?? null} fallback={<span className="sidebar-mark workspace-folder" aria-hidden="true">{unfolded ? <FolderOpen /> : <Folder />}</span>} />;
     const toggleMenu = (anchor: HTMLElement, point?: { x: number; y: number }, previousFocus?: HTMLElement | null): void => setMenu(menuOpen ? null : { anchor, point, previousFocus, workspace, title: rowTitle, place: [branchNote, ...paths].filter(Boolean).join(" · ") || workspace.label });
     const tabDrop = online && !watching && tabDropWorkspaceId === workspace.workspace_id;
+    const draggingRow = dragWorkspaceId === workspace.workspace_id;
+    const liftedRow = touchDrag?.source === workspace.workspace_id;
     return <li
-      className={`workspace workspace-group pane-item${selected ? " is-selected" : ""}${workerSelected ? " has-selected-agent" : ""}${collapsed ? " is-collapsed" : ""}${context ? " is-filter-context" : ""}${dragWorkspaceId === workspace.workspace_id ? " is-dragging" : ""}${touchDrag?.source === workspace.workspace_id ? " is-lifted" : ""}${tabDrop ? " is-tab-drop" : ""}`}
+      className={cn(
+        "workspace workspace-group pane-item relative flex flex-col rounded-md transition-opacity duration-[var(--dur-fast)] ease-out motion-reduce:transition-none",
+        selected && "is-selected",
+        workerSelected && "has-selected-agent",
+        collapsed && "is-collapsed",
+        context && "is-filter-context",
+        draggingRow && "is-dragging opacity-55",
+        liftedRow && "is-lifted z-[2] bg-elevated shadow-card",
+        tabDrop && "is-tab-drop",
+        drop === "before" && DROP_BEFORE_CLASS,
+        drop === "after" && DROP_AFTER_CLASS,
+      )}
       key={workspace.workspace_id}
       data-workspace={workspace.workspace_id}
       data-branch={branchTitle ?? undefined}
@@ -762,22 +847,48 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
       onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; }}
       onDrop={(event) => onDrop(event, workspace.workspace_id)}
     >
-      <div className="workspace-header"
+      <div className={cn(
+        "workspace-header group/wh relative flex items-center min-w-0 pr-[var(--space-6)] rounded-md transition-[background-color] duration-[var(--dur-fast)] ease-out motion-reduce:transition-none",
+        twoLine ? "min-h-[var(--side-row-2)]" : "min-h-[var(--side-row)]",
+        nested && "pl-[var(--side-box)]",
+        selected && "[&_.sidebar-mark]:text-text",
+        context && "[.machine-group:not(.is-offline)_&_.sidebar-mark]:text-text-dim [.machine-group:not(.is-offline)_&_.sidebar-mark_.agent-mark]:text-text-dim",
+        tabDrop && "bg-accent-tint [box-shadow:inset_0_0_0_calc(2*var(--hairline))_var(--accent)] forced-colors:[outline:calc(2*var(--hairline))_solid_Highlight] forced-colors:outline-offset-[calc(-2*var(--hairline))]",
+      )}
         onMouseDownCapture={(event) => { if ((event.button === 2 || (event.button === 0 && event.ctrlKey)) && !(event.target as HTMLElement).closest("input")) event.preventDefault(); }}
         onContextMenu={(event) => onRowContextMenu(event, toggleMenu)}>
         {/* a workspace leads with its own face, the project's icon or else a folder; when linked
             worktrees sit under it, that face is also the fold, and turns to an open or closed folder under a pointer */}
         {nested ? null : children.length > 0 && repoKey !== undefined ? <button
           type="button"
-          className="sidebar-row-action workspace-toggle"
+          className="sidebar-row-action workspace-toggle group/wt relative flex-[0_0_var(--side-box)] w-[var(--side-box)] self-stretch h-auto rounded-md text-text hover:text-text-strong [&_.sidebar-mark]:basis-auto [&_.sidebar-mark]:w-auto [&_svg]:w-[var(--icon-size)] [&_svg]:h-[var(--icon-size)] group-hover/wh:[&_.sidebar-mark]:invisible focus-visible:[&_.sidebar-mark]:invisible [@media(hover:none)]:[&_.sidebar-mark]:invisible [@media(pointer:coarse)]:z-[1] [@media(pointer:coarse)]:basis-[var(--touch-target)] [@media(pointer:coarse)]:w-[var(--touch-target)] [@media(pointer:coarse)]:ms-[calc(var(--side-box)-var(--touch-target))] [@media(pointer:coarse)]:me-0 [@media(pointer:coarse)]:ps-[calc(var(--touch-target)-var(--side-box))]"
           aria-label={collapsed ? t("Expand worktrees of {name}", { name: workspace.label }) : t("Collapse worktrees of {name}", { name: workspace.label })}
           title={collapsed ? t("Expand worktrees of {name}", { name: workspace.label }) : t("Collapse worktrees of {name}", { name: workspace.label })}
           aria-expanded={!collapsed}
           aria-controls={contentsId}
           onClick={() => toggleWorktrees(repoKey, collapsed)}
-        >{face}<span className="workspace-toggle-fold" aria-hidden="true">{collapsed ? <Folder /> : <FolderOpen />}</span></button> : face}
-        <div
-          className="pane-select workspace-select"
+        >{face}<span className="workspace-toggle-fold absolute inset-0 hidden items-center justify-center group-hover/wh:flex group-focus-visible/wt:flex [@media(hover:none)]:flex [@media(pointer:coarse)]:start-[calc(var(--touch-target)-var(--side-box))]" aria-hidden="true">{collapsed ? <Folder /> : <FolderOpen />}</span></button> : face}
+        <RosterPanes machineId={machineId} panes={statusPanes}>{(live) => {
+          const pane = store.pane(machineId, initialPane);
+          // Two lines lead with the workspace's name, as herdr's sidebar does, and say under it what the pane it opens is on;
+          // a shell's "~" (its home folder) names nothing, nor does the pane id a pane without a title falls back to
+          const rawPaneTitle = displayPaneTitle(pane);
+          const paneEntry = agentByPane.get(pane.pane_id);
+          const activeTab = tabById.get(pane.tab_id);
+          const workspaceTabs = tabsByWorkspace.get(workspace.workspace_id) ?? EMPTY_TABS;
+          const activeTabPlace = activeTab ? workspaceTabs.findIndex((candidate) => candidate.tab_id === activeTab.tab_id) + 1 || activeTab.number : undefined;
+          const activeCustomTab = activeTab ? customTabLabel(activeTab, activeTabPlace) : null;
+          const activeSinglePaneTab = (paneCountByTab.get(pane.tab_id) ?? 1) === 1;
+          const tabPaneOverride = paneEntry && !pane.label?.trim() && activeSinglePaneTab && activeCustomTab !== null && activeCustomTab !== workspace.label ? activeCustomTab : null;
+          const learnedPaneTitle = paneEntry && settings.autoTabNames
+            ? learnedAgentTitle(pane, pane.title?.trim() || paneTitle(pane), machineId, firstLines, paneEntry.canonicalAgent)
+            : null;
+          const syncedPaneTitle = tabPaneOverride ?? learnedPaneTitle;
+          const shownPaneTitle = syncedPaneTitle ?? rawPaneTitle;
+          const saysPane = syncedPaneTitle !== null || (shownPaneTitle !== pane.pane_id && (Boolean(pane.label?.trim()) || !isHomeTitle(shownPaneTitle)));
+          const place = twoLine ? unsaidLine(rowTitle, [saysPane ? shownPaneTitle : null, secondaryBranch, pane.cwd ? folderName(pane.cwd) : null]) : null;
+          return <div
+          className="pane-select workspace-select flex flex-auto items-center self-stretch min-w-0 p-0 bg-transparent border-0 rounded-md text-text text-left cursor-pointer focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-offset)] focus-visible:scroll-my-[calc(var(--ring-offset)+var(--space-1))] [@media(hover:none)_and_(pointer:coarse)]:active:opacity-100"
           role="button"
           tabIndex={0}
           draggable={!coarsePointer && !editingWorkspace && !placed}
@@ -789,7 +900,11 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
           aria-current={selected ? "true" : undefined}
           aria-expanded={foldable ? !agentsAway : undefined}
           title={[`${pane.pane_id} — ${rowTitle}`, branchNote, ...paths, paneTitle(pane), agentsTitle(workspace)].filter(Boolean).join(" — ")}
-          onPointerDown={(event) => { if (!foldable && event.button === 0 && !event.ctrlKey && !selected && pane.agent != null) pressPane?.(machineId, pane.pane_id); }}
+          onPointerEnter={() => { if (online && !selected && pane.agent != null) scheduleHoverPrefetch(`sidebar-ws:${machineId}:${pane.pane_id}`, () => warmPaneSwitch(pressPane, machineId, pane.pane_id)); }}
+          onPointerLeave={() => cancelHoverPrefetch()}
+          onFocus={() => { if (online && !selected && pane.agent != null) scheduleHoverPrefetch(`sidebar-ws:${machineId}:${pane.pane_id}`, () => warmPaneSwitch(pressPane, machineId, pane.pane_id)); }}
+          onBlur={() => cancelHoverPrefetch()}
+          onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey && !selected && pane.agent != null) immediatePanePrefetch(pressPane, machineId, pane.pane_id); }}
           onClick={() => { if (foldable) toggleFold(); else actions.selectPane(pane.pane_id); }}
           onKeyDown={(event) => {
             onRowKeyDown(event, workspace.workspace_id);
@@ -811,7 +926,7 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
           {/* a compact top-level row keeps its face alone; a worktree, which has none, keeps its mark */}
           {(!compact || nested) && rowMark(pane, workspace.worktree?.is_linked_worktree === true)}
           {editingWorkspace ? <input
-            className="input workspace-rename-input"
+            className="input workspace-rename-input flex-auto min-w-0 h-[calc(var(--control-h)-var(--space-2))] ml-[calc(-1*var(--space-1))] py-0 pr-[var(--space-2)] pl-[calc(var(--space-1)-var(--hairline))] focus-visible:outline-offset-[var(--ring-inset-offset)]"
             aria-label={t("Workspace name")}
             autoFocus
             maxLength={MAX_LABEL_CHARS}
@@ -825,81 +940,110 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
               if (event.key === "Enter") saveWorkspaceRename(workspace.workspace_id);
               if (event.key === "Escape") setEditingWorkspaceId(null);
             }}
-          /> : place !== null ? <span className="workspace-copy is-two-line">
-            <span className="workspace-line">
-              <span className="workspace-name">{rowTitle}</span>
-              {foldedCount > 0 && <span className="workspace-fold-count" aria-hidden="true">+{foldedCount}</span>}
+          /> : place !== null ? <span className="workspace-copy is-two-line flex flex-col items-stretch justify-center flex-auto gap-[var(--space-1)] min-w-0">
+            <span className="workspace-line flex items-baseline gap-[var(--space-2)] min-w-0">
+              <span className={cn("workspace-name flex-[0_1_auto] min-w-0 overflow-hidden text-md leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", selected ? "text-text-strong font-[var(--fw-selected)]" : "text-text-dim font-[var(--fw-regular)]", context && FILTER_DIM_TEXT)}>{rowTitle}</span>
+              {foldedCount > 0 && <span className="workspace-fold-count flex-none text-text-dim text-xs tabular-nums leading-[var(--lh-tight)]" aria-hidden="true">+{foldedCount}</span>}
               {filterNote}
             </span>
-            {place && <span className="workspace-place">{place}</span>}
-          </span> : <span className="workspace-copy">
-            <span className="workspace-name">{shownTitle}</span>
-            {!compact && secondaryBranch && <span className="worktree-workspace-label">{secondaryBranch}</span>}
-            {branchTail && <span className="workspace-branch-tail">{branchTail}</span>}
-            {foldedCount > 0 && <span className="workspace-fold-count" aria-hidden="true">+{foldedCount}</span>}
+            {place && <span className="workspace-place min-w-0 overflow-hidden text-text-dim text-xs leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap">{place}</span>}
+          </span> : <span className="workspace-copy flex items-baseline flex-auto gap-[var(--space-2)] min-w-0">
+            <span className={cn("workspace-name flex-[0_1_auto] min-w-0 overflow-hidden text-md leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", selected ? "text-text-strong font-[var(--fw-selected)]" : "text-text-dim font-[var(--fw-regular)]", context && FILTER_DIM_TEXT)}>{shownTitle}</span>
+            {!compact && secondaryBranch && <span className={cn("worktree-workspace-label flex-1 min-w-0 overflow-hidden text-text-dim text-xs leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", context && selected && "hidden")}>{secondaryBranch}</span>}
+            {branchTail && <span className={cn("workspace-branch-tail flex-[0_99999_auto] min-w-0 overflow-hidden text-text-dim text-sm leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap", !menuOpen && "[@media(hover:hover)_and_(pointer:fine)]:invisible [@media(hover:hover)_and_(pointer:fine)]:group-hover/wh:visible [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/wh:visible")}>{branchTail}</span>}
+            {foldedCount > 0 && <span className="workspace-fold-count flex-none text-text-dim text-xs tabular-nums leading-[var(--lh-tight)]" aria-hidden="true">+{foldedCount}</span>}
             {filterNote}
           </span>}
-          <span className="sidebar-pane-meta">
+          <span className={PANE_META_CLASS}>
             <span className="visually-hidden">{markName(pane)}</span>
-            {online && pane.restore_error ? <RestoreErrorBadge reason={pane.restore_error} /> : <StatusBadge compact status={online ? rollupStatus(statusPanes.map((candidate) => activity.status(machineId, candidate))) : undefined} />}
+            {online && pane.restore_error ? <RestoreErrorBadge reason={pane.restore_error} /> : <StatusBadge compact status={online ? rollupStatus(live.map((candidate) => sidebarStatus(machineId, candidate))) : undefined} />}
           </span>
-        </div>
-        <div className="workspace-actions">
-          <button type="button" className="sidebar-row-action row-menu-toggle" aria-label={t("More for {title}", { title: rowTitle })} aria-haspopup={sheet ? "dialog" : "menu"} aria-expanded={menuOpen} onClick={(event) => toggleMenu(event.currentTarget)}>
+        </div>;
+        }}</RosterPanes>
+        <div className={cn(
+          "workspace-actions items-center flex-none",
+          editingWorkspace ? "hidden" : "flex",
+          !editingWorkspace && !twoLine && "[@media(hover:hover)_and_(pointer:fine)_and_(min-width:769px)]:absolute [@media(hover:hover)_and_(pointer:fine)_and_(min-width:769px)]:inset-y-0 [@media(hover:hover)_and_(pointer:fine)_and_(min-width:769px)]:right-[var(--space-6)] [@media(hover:hover)_and_(pointer:fine)_and_(min-width:769px)]:w-[var(--space-6)] [@media(hover:hover)_and_(pointer:fine)_and_(min-width:769px)]:[&_.sidebar-row-action]:w-full",
+          !editingWorkspace && (menuOpen
+            ? cn("overflow-visible opacity-100 visible", twoLine ? "w-auto" : "w-auto [@media(hover:hover)_and_(pointer:fine)_and_(min-width:769px)]:w-[var(--space-6)]")
+            : cn(
+                "w-0 overflow-hidden opacity-0 invisible group-focus-within/wh:w-auto group-focus-within/wh:overflow-visible group-focus-within/wh:opacity-100 group-focus-within/wh:visible group-hover/wh:w-auto group-hover/wh:overflow-visible group-hover/wh:opacity-100 group-hover/wh:visible [@media(pointer:coarse)]:w-auto [@media(pointer:coarse)]:overflow-visible [@media(pointer:coarse)]:opacity-100 [@media(pointer:coarse)]:visible",
+                !twoLine && "group-focus-within/wh:[@media(hover:hover)_and_(pointer:fine)_and_(min-width:769px)]:w-[var(--space-6)] group-hover/wh:[@media(hover:hover)_and_(pointer:fine)_and_(min-width:769px)]:w-[var(--space-6)]",
+                selected && "[@media(max-width:768px)]:w-auto [@media(max-width:768px)]:overflow-visible [@media(max-width:768px)]:opacity-100 [@media(max-width:768px)]:visible",
+              )),
+        )}>
+          <button type="button" className="sidebar-row-action row-menu-toggle" aria-label={t("More for {title}", { title: rowTitle })} aria-haspopup={sheet ? "dialog" : "menu"} aria-expanded={menuOpen}
+            onPointerEnter={() => {
+              if (!online || watching) return;
+              prefetchAgentKinds(machineId, fetchAgentKinds);
+              if (worktreesOffered && !linked && (workspace.worktree || repositoryWorkspaces.has(workspace.workspace_id))) {
+                prefetchWorktreeListing(machineId, workspace.workspace_id, listWorktrees, { repoKey, lifetime: snapshot?.herdr_lifetime });
+              }
+            }}
+            onFocus={() => {
+              if (!online || watching) return;
+              prefetchAgentKinds(machineId, fetchAgentKinds);
+              if (worktreesOffered && !linked && (workspace.worktree || repositoryWorkspaces.has(workspace.workspace_id))) {
+                prefetchWorktreeListing(machineId, workspace.workspace_id, listWorktrees, { repoKey, lifetime: snapshot?.herdr_lifetime });
+              }
+            }}
+            onClick={(event) => toggleMenu(event.currentTarget)}>
             <Ellipsis aria-hidden="true" />
           </button>
         </div>
       </div>
-      {inlineError?.workspaceId === workspace.workspace_id && <p className="sidebar-inline-error" role="alert">{inlineError.message}{inlineError.detail !== null && <><br /><code>{inlineError.detail}</code></>}</p>}
+      {inlineError?.workspaceId === workspace.workspace_id && <p className={INLINE_ERROR_CLASS} role="alert">{inlineError.message}{inlineError.detail !== null && <><br /><code>{inlineError.detail}</code></>}</p>}
       {/* the worktrees drawn under it go on from the same branch: the last agent is a tee, not an elbow */}
-      {workers.length > 0 && <ul className="workspace-agents" aria-label={hasShellWorkers ? t("Panes in {name}", { name: rowTitle }) : t("Agents in {name}", { name: rowTitle })} data-more={children.some((child) => !collapsed || roster.some((candidate) => candidate.workspace_id === child.workspace_id && candidate.pane_id === selectedPaneId)) ? "" : undefined}>{workers.map(renderAgentRow)}</ul>}
+      {workers.length > 0 && <ul className={cn("workspace-agents m-0 p-0 list-none", nested ? "[--agent-indent:calc(2*var(--side-box))]" : "[--agent-indent:var(--side-box)]")} aria-label={hasShellWorkers ? t("Panes in {name}", { name: rowTitle }) : t("Agents in {name}", { name: rowTitle })} data-more={children.some((child) => !collapsed || child.workspace_id === viewedWorkspaceId) ? "" : undefined}>{workers.map(renderAgentRow)}</ul>}
     </li>;
   };
 
   const renderGroup = ({ workspace, children }: WorkspaceGroup<WorkspaceInfo>) => {
-    const selectedIn = (child: WorkspaceInfo): boolean => roster.some((pane) => pane.workspace_id === child.workspace_id && pane.pane_id === selectedPaneId);
     const folded = worktreesFolded(workspace.worktree?.repo_key ?? "", children);
-    const shownChildren = children.filter((child) => !folded || selectedIn(child));
+    const shownChildren = children.filter((child) => !folded || child.workspace_id === viewedWorkspaceId);
     const childrenHidden = shownChildren.length === 0;
     const afterChildren = dropMark?.id === workspace.workspace_id && dropMark.children;
     return <Fragment key={workspace.workspace_id}>
       {renderWorkspaceRow(workspace, children, false, dropMark?.id === workspace.workspace_id && (!dropMark.children || childrenHidden) ? dropMark.side : undefined)}
       {children.length > 0 && <li
-        className="worktree-children"
+        className={cn("worktree-children", afterChildren && !childrenHidden && DROP_AFTER_CLASS)}
         id={`${rosterId}-worktrees-${encodeURIComponent(workspace.workspace_id)}`}
         hidden={childrenHidden}
         data-drop={afterChildren && !childrenHidden ? "after" : undefined}
-      ><ul className="workspace-list">
+      ><ul className={WORKSPACE_LIST_CLASS}>
         {shownChildren.map((child) => renderWorkspaceRow(child, [], true, dropMark?.id === child.workspace_id ? dropMark.side : undefined))}
       </ul></li>}
     </Fragment>;
   };
 
   return (
-    <div className={`machine-workspaces${twoLine ? " is-two-line" : ""}`} data-machine={online && !watching ? machineId : undefined} ref={workspaceRoot}>
-      <nav className="sidebar-list" aria-label={t("Herdr workspaces")}>
+    <div className={cn("machine-workspaces", twoLine ? "is-two-line" : "[@media(pointer:fine)]:[--side-row:calc(var(--control-h)-var(--space-1)-var(--hairline)*2)]")} data-machine={online && !watching ? machineId : undefined} ref={workspaceRoot}>
+      <nav className="sidebar-list py-0 px-[var(--side-gutter)]" aria-label={t("Herdr workspaces")}>
         <>
           <p className={loadingWords === null ? "visually-hidden" : "tree-state"} role="status">{loadingWords}</p>
           {snapshot && snapshot.workspaces.length === 0 && (
-            <div className="tree-state-empty">
-              <p className="tree-state" role="status">{t("No workspaces yet")}</p>
-              <button type="button" className="btn" onClick={() => { tally(() => actions.counted?.("new_workspace", "button")); actions.openNewSession(); }}><Plus aria-hidden="true" />{t("New workspace")}</button>
+            <div className="tree-state-empty flex flex-col items-center gap-[var(--space-3)] my-[var(--space-2)] mx-0 p-[var(--space-4)] [border:var(--hairline)_dashed_var(--border)] rounded-md text-center">
+              <p className="tree-state p-0" role="status">{t("No workspaces yet")}</p>
+              <button type="button" className="btn"
+                onPointerEnter={() => { if (online && !watching) prefetchAgentKinds(machineId, fetchAgentKinds); }}
+                onFocus={() => { if (online && !watching) prefetchAgentKinds(machineId, fetchAgentKinds); }}
+                onClick={() => { tally(() => actions.counted?.("new_workspace", "button")); actions.openNewSession(); }}><Plus aria-hidden="true" />{t("New workspace")}</button>
             </div>
           )}
-          {visibleGroups.pinned.some(({ workspace }) => roster.some((pane) => pane.workspace_id === workspace.workspace_id)) && <>
-            <p className="sidebar-pinned-label" aria-hidden="true"><span><Pin />{t("Pinned")}</span></p>
-            <ul className="workspace-list workspace-list-pinned sidebar-pinned" aria-label={t("Pinned")}>{visibleGroups.pinned.map(renderGroup)}</ul>
+          {visibleGroups.pinned.some(({ workspace }) => (panesByWorkspace.get(workspace.workspace_id)?.length ?? 0) > 0) && <>
+            <p className={PINNED_LABEL_CLASS} aria-hidden="true"><span className={PINNED_LABEL_SPAN_CLASS}><Pin />{t("Pinned")}</span></p>
+            <ul className={cn(WORKSPACE_LIST_CLASS, "workspace-list-pinned", PINNED_LIST_CLASS)} aria-label={t("Pinned")}>{visibleGroups.pinned.map(renderGroup)}</ul>
           </>}
-          <ul className="workspace-list">{visibleParts.people.map(renderGroup)}</ul>
+          <ul className={WORKSPACE_LIST_CLASS}>{visibleParts.people.map(renderGroup)}</ul>
           {visibleParts.background.length > 0 && <>
-            <button type="button" className="workspace-background-toggle" aria-expanded={!backgroundFolded} aria-controls={`${rosterId}-background`} onClick={toggleBackground}>
-              {backgroundFolded ? <ChevronRight className="workspace-background-caret" aria-hidden="true" /> : <ChevronDown className="workspace-background-caret" aria-hidden="true" />}
-              <span>{t("Background workspaces")}</span><span className="workspace-background-count">{visibleParts.background.length}</span>
+            <button type="button" className="workspace-background-toggle flex items-center w-full min-h-[var(--side-row)] mt-[var(--space-2)] mx-0 mb-0 p-0 border-0 rounded-md bg-transparent text-text-dim text-meta font-[var(--fw-semibold)] tracking-[var(--tracking-caps)] leading-[var(--lh-tight)] uppercase cursor-pointer hover:text-text" aria-expanded={!backgroundFolded} aria-controls={`${rosterId}-background`} onClick={toggleBackground}>
+              {backgroundFolded ? <ChevronRight className="workspace-background-caret flex-none w-[var(--space-4)] h-[var(--space-4)] mx-[calc((var(--side-box)-var(--space-4))/2)]" aria-hidden="true" /> : <ChevronDown className="workspace-background-caret flex-none w-[var(--space-4)] h-[var(--space-4)] mx-[calc((var(--side-box)-var(--space-4))/2)]" aria-hidden="true" />}
+              <span>{t("Background workspaces")}</span><span className="workspace-background-count w-[var(--side-box)] ml-auto tabular-nums text-center">{visibleParts.background.length}</span>
             </button>
-            <ul className="workspace-list workspace-list-background" id={`${rosterId}-background`} aria-label={t("Background workspaces")}>{visibleParts.shown.map(renderGroup)}</ul>
+            <ul className={cn(WORKSPACE_LIST_CLASS, "workspace-list-background")} id={`${rosterId}-background`} aria-label={t("Background workspaces")}>{visibleParts.shown.map(renderGroup)}</ul>
           </>}
           {inlineError && inlineError.workspaceId === undefined && (
-            <p className="sidebar-inline-error" role="alert">{inlineError.message}{inlineError.detail !== null && <><br /><code>{inlineError.detail}</code></>}</p>
+            <p className={INLINE_ERROR_CLASS} role="alert">{inlineError.message}{inlineError.detail !== null && <><br /><code>{inlineError.detail}</code></>}</p>
           )}
         </>
       </nav>
@@ -913,9 +1057,9 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
         header={<span className="row-menu-target"><span className="row-menu-target-name" title={agentMenu.title}>{agentMenu.title}</span>{agentMenu.place && <span className="row-menu-target-place" title={agentMenu.place}>{agentMenu.place}</span>}</span>} />}
       {confirm && <ConfirmDialog title={confirm.title} body={confirm.body} confirmLabel={confirm.action ?? t("Close")} onConfirm={confirm.run} escalation={confirm.escalation} onClose={() => setConfirm(null)} />}
       {worktreeDialog && <WorktreeDialog mode={worktreeDialog.mode} workspace={worktreeDialog.workspace} onClose={() => setWorktreeDialog(null)} onOpenPane={(paneId) => { setWorktreeDialog(null); actions.selectPane(paneId); }} onOpened={(opened) => {
-        rememberOpened(opened);
-        revealOpenedWorkspace.current = opened.workspace_id;
         const repoKey = worktreeDialog.workspace.worktree?.repo_key;
+        rememberOpened(opened, repoKey);
+        revealOpenedWorkspace.current = opened.workspace_id;
         if (repoKey) toggleWorktrees(repoKey, true);
         setWorktreeDialog(null);
         if (opened.agent_started === true) actions.agentStarted(machineId, opened.pane_id);
@@ -923,4 +1067,4 @@ export function Sidebar({ snapshot, online, selectedPaneId, actions, watching = 
       }} />}
     </div>
   );
-}
+});

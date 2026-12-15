@@ -34,9 +34,16 @@ export interface FocusTrapOptions {
 
 const heldSurfaces = new Set<HTMLElement>();
 
+export function holdFocusSurface(node: HTMLElement): () => void {
+  heldSurfaces.add(node);
+  return () => { heldSurfaces.delete(node); };
+}
+
 export function inFocusTrap(node: Element): boolean {
   for (const surface of heldSurfaces) if (surface.contains(node)) return true;
-  return false;
+  // UiDialog (Base UI Dialog.Popup) hands Tab across external `.relay-pairing-prompt` cards itself
+  // without joining `heldSurfaces`; its open popup carries `data-open` and `aria-modal="true"` on `.modal`.
+  return node.closest('.modal[aria-modal="true"][data-open]') !== null;
 }
 
 function reachable(node: HTMLElement): boolean {
@@ -46,6 +53,12 @@ function reachable(node: HTMLElement): boolean {
   if (node.closest("[inert]") !== null) return false;
   // hidden ancestors and collapsed sections report no box at all
   return node.getClientRects().length > 0;
+}
+
+/** the first control after `anchor` in the page that can take the focus: where it goes when what held it is gone */
+export function controlAfter(anchor: Element): HTMLElement | null {
+  return [...anchor.ownerDocument.querySelectorAll<HTMLElement>(FOCUSABLE)]
+    .find((node) => (anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && reachable(node)) ?? null;
 }
 
 function tabStops(surface: HTMLElement, options: FocusTrapOptions): HTMLElement[] {
@@ -91,6 +104,18 @@ export function tabTarget(stops: readonly HTMLElement[], active: Element | null,
 }
 
 const openTraps: object[] = [];
+
+export function registerFocusTrap(trap: object): () => void {
+  openTraps.push(trap);
+  return () => {
+    const index = openTraps.indexOf(trap);
+    if (index !== -1) openTraps.splice(index, 1);
+  };
+}
+
+export function isTopFocusTrap(trap: object): boolean {
+  return openTraps.at(-1) === trap;
+}
 
 /**
  * A native modal (`showModal()`, as Add PC opens) the surface is not part of. It never joins

@@ -1,7 +1,8 @@
 import { type Dispatch, type DragEvent, type RefObject, type SetStateAction, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HerdrPane, HerdrWorkspace, PaneDirection } from "../../../../packages/protocol/protocol.ts";
 import { paneStorageId, type HerdrIdentity, type Machine } from "../../../../packages/protocol/machines.ts";
-import { fetchSession, type HealthInfo } from "./api.ts";
+import { fetchSession } from "./api.ts";
+import type { HealthInfo } from "@ovis/sdk/host";
 import { activateSlot as activatedSlot, besideSide, MAX_SPLIT_SLOTS, closeSlots, dockPane, draggedPane, dropZone, pickInSlot, PANE_DRAG_TYPE, replaceSlotPane, resizeSplit, sameTarget, sideZone, slotRects, slotsOf, splitDividers, storedSplit, storeSplit, withoutSlots, zoneRect, type DropZone, type SplitChange, type SplitRect, type SplitSide, type SplitSlot, type SplitState, type SplitTarget } from "./split.ts";
 import { paneDrag, type PaneDrag } from "./paneDrag.ts";
 import { noteAfterSelection, type LinkNote } from "./deepLink.ts";
@@ -420,13 +421,13 @@ export function useSplitLayout({ machines, split, wideScreen, selectedPaneId, se
     window.addEventListener("dragend", clearDropPreview);
     window.addEventListener("drop", clearDropPreview);
     window.addEventListener("blur", clearDropPreview);
-    window.addEventListener("keydown", cancel);
+    window.addEventListener("keydown", cancel, true);
     return () => {
       window.removeEventListener("dragstart", start);
       window.removeEventListener("dragend", clearDropPreview);
       window.removeEventListener("drop", clearDropPreview);
       window.removeEventListener("blur", clearDropPreview);
-      window.removeEventListener("keydown", cancel);
+      window.removeEventListener("keydown", cancel, true);
     };
   }, [splitDragOn, clearDropPreview, hideDropTarget]);
   return { splitOn, others, shownSlots, rects, follows, activateSlot, activateSlotOf, closeSlot, selectInSlot, dockSide, splitDragOn, paneDragOver, paneDragLeave, paneDrop, dividers, resizeDivider, gridPreview };

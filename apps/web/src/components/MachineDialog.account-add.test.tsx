@@ -10,9 +10,9 @@ import type { AccountAddTarget, SetupJob, SetupRequest } from "../../../../packa
 import { exportPublicKey, generateKeyPair } from "../../../../packages/mux/relay-e2ee.ts";
 import type { AddPcPreset } from "../lib/actions.ts";
 import { deriveServerId } from "../../../../packages/crypto/relay-server-proof.ts";
-import { AccountService } from "../lib/account/service.ts";
-import { AccountServiceError } from "../lib/account/service-wire.ts";
-import type { AccountSession } from "../lib/account/store.ts";
+import { AccountService } from "../../../../packages/account/service.ts";
+import { AccountServiceError } from "../../../../packages/account/service-wire.ts";
+import type { AccountSession } from "../../../../packages/account/store.ts";
 import * as i18n from "../lib/i18n.ts";
 import { getTransport, setTransport } from "../lib/transport.ts";
 import * as signInAgainHere from "./useSignInAgainHere.ts";
@@ -99,10 +99,10 @@ async function dialog(options: { admit: (AccountServiceError | null)[]; takes: (
   await page.render(createElement(MachineDialog, { preset: options.preset ?? { destination: "lab" }, onClose() {}, onConnected() {} }));
   const settle = async () => { for (let flush = 0; flush < 8; flush += 1) await act(async () => {}); };
   await settle();
-  await act(async () => { page.one("form").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
+  await act(async () => { document.querySelector("form")!.dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
   await settle();
-  const status = () => [...page.container.querySelectorAll('p[role="status"]')].map((node) => node.textContent);
-  const button = (name: string) => [...page.container.querySelectorAll("button")].find((node) => node.textContent === name);
+  const status = () => [...document.querySelectorAll('p[role="status"]')].map((node) => node.textContent);
+  const button = (name: string) => [...document.querySelectorAll("button")].find((node) => node.textContent === name);
   const admits = () => (AccountService.prototype.admitPc as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
   return { status, button, settle, setups, takes, signIns, fields, admits };
 }

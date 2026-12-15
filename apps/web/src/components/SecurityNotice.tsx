@@ -9,6 +9,8 @@ import { getTransport } from "../lib/transport.ts";
 
 import "./LanExposureNotice.css";
 import "./SecurityNotice.css";
+import { Button } from "./ui/Button.tsx";
+import { UiTooltip, UiTooltipContent, UiTooltipProvider, UiTooltipTrigger } from "./ui/Tooltip.tsx";
 
 /**
  * The notices a person pressed OK on, gone for that carrier wherever it is drawn: a session's by its carrier's security
@@ -27,7 +29,7 @@ const dismissedRows = new Set<string>();
  * hides it for this carrier alone. The page's own session speaks for this page's PC only, never for another PC selected.
  * One line in the page's flow, above the panes: it covers no terminal or composer.
  */
-export function SecurityNotice({ machineId, pc, row }: { readonly machineId: string; readonly pc: string | undefined; readonly row?: Pick<Machine, "id" | "security_notice" | "security_carrier"> | undefined }) {
+export function SecurityNotice({ machineId, pc, row }: { readonly machineId: string; readonly pc: string | undefined; readonly row?: Pick<Machine, "id" | "security_notice" | "security_carrier" | "bridge_fallback" | "leftover_bridge"> | undefined }) {
   const t = useT();
   const other = otherPcServer(machineId) !== null;
   const own = useTransportSecurity();
@@ -37,7 +39,31 @@ export function SecurityNotice({ machineId, pc, row }: { readonly machineId: str
   const session = other ? others : machineId === LOCAL_MACHINE ? own : undefined;
   const notice = rowKey !== undefined ? dismissedRows.has(rowKey) ? undefined : row!.security_notice
     : session !== undefined && dismissedNotices.has(session) ? undefined : session?.notice;
-  if (notice === undefined) return null;
+  // an SSH PC reached without the protected channel (Machine.bridge_fallback): one quiet line until its bridge is updated
+  const fallbackKey = row?.bridge_fallback === true ? `${row.id} fallback` : undefined;
+  // an older bridge left running beside the new one (Machine.leftover_bridge): one quiet line, with the command that stops it
+  const leftoverKey = row?.leftover_bridge !== undefined ? `${row.id} leftover` : undefined;
+  if (notice === undefined) {
+    const quiet = fallbackKey !== undefined && !dismissedRows.has(fallbackKey) ? { key: fallbackKey, kind: "bridge_fallback", words: t("Update Ovis on {name} for a safer connection.", { name: pc ?? t("this PC") }) }
+      : leftoverKey !== undefined && !dismissedRows.has(leftoverKey) ? { key: leftoverKey, kind: "leftover_bridge", words: row!.leftover_bridge!.command === null
+        ? t("An older Ovis helper is still running on {name}. It stops when that PC restarts. An Ovis on another computer may be out of date; update it.", { name: pc ?? t("this PC") })
+        : t("An older Ovis helper is still running on {name}. It stops when that PC restarts, or run {command} there. An Ovis on another computer may be out of date; update it.", { name: pc ?? t("this PC"), command: row!.leftover_bridge!.command }) }
+      : undefined;
+    if (quiet === undefined) return null;
+    return (
+      <div className="update-notice" role="status" data-testid="security-notice" data-security-notice={quiet.kind}>
+        <UiTooltipProvider>
+          <UiTooltip>
+            <UiTooltipTrigger render={<span className="security-notice-text min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={quiet.words} />}>{quiet.words}</UiTooltipTrigger>
+            <UiTooltipContent>{quiet.words}</UiTooltipContent>
+          </UiTooltip>
+        </UiTooltipProvider>
+        <div className="lan-exposure-actions">
+          <Button className="pointer-coarse:[&.btn]:min-h-[var(--touch-target)]" onClick={() => { dismissedRows.add(quiet.key); dismissedNow((count) => count + 1); }}>{t("OK")}</Button>
+        </div>
+      </div>
+    );
+  }
   const ok = (): void => {
     dismissedNow((count) => count + 1);
     if (rowKey !== undefined) {
@@ -59,12 +85,16 @@ export function SecurityNotice({ machineId, pc, row }: { readonly machineId: str
     : t("Security downgraded: {name} turned its stronger encryption off.", { name });
   const line = notice === "pc_older" ? text : t("{name} turned off stronger encryption.", { name });
   return (
-    <div className="update-notice is-security" role="alert" data-testid="security-notice" data-security-notice={notice}>
-      {line === text
-        ? <span className="security-notice-text" title={text}>{text}</span>
-        : <><span className="security-notice-text" title={text} aria-hidden="true">{line}</span><span className="visually-hidden">{text}</span></>}
+    <div className="update-notice is-security flex-nowrap" role="alert" data-testid="security-notice" data-security-notice={notice}>
+      <UiTooltipProvider>
+        <UiTooltip>
+          <UiTooltipTrigger render={<span className="security-notice-text min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" title={text} aria-hidden={line === text ? undefined : "true"} />}>{line}</UiTooltipTrigger>
+          <UiTooltipContent>{text}</UiTooltipContent>
+        </UiTooltip>
+      </UiTooltipProvider>
+      {line !== text && <span className="visually-hidden">{text}</span>}
       <div className="lan-exposure-actions">
-        <button type="button" className="btn" onClick={ok}>{t("OK")}</button>
+        <Button className="pointer-coarse:[&.btn]:min-h-[var(--touch-target)]" onClick={ok}>{t("OK")}</Button>
       </div>
     </div>
   );

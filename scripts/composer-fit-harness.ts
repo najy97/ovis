@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, Locator, Page } from "playwright-core";
 import { appFaces } from "./app-faces.ts";
 import panes from "../apps/web/site/demo/fixtures/panes.json";
 import type { PaneModelChoice } from "../packages/protocol/pane-model.ts";
@@ -13,7 +13,6 @@ import { DEMO_PREFIX, serveDemo } from "./demo-server.ts";
 
 // an id the composer cannot name is drawn as received, in the mono face: the widest label there is
 const LONG_MODEL = "gpt-5.6-sol-codex-preview-2026-10";
-const NAMED = ["gpt-5.6", "claude-opus-5-5"] as const;
 
 /**
  * `models`: what the pane's agent lists to choose from (GET /api/pane/model), which makes the pill's model the button
@@ -230,4 +229,17 @@ export async function withComposerFitDemo(
   });
 }
 
-export { LONG_MODEL, draft, drawn, measure, upload, type Case, type ComposerScrollGeometry, type Draw };
+/**
+ * Set a long composer draft directly without firing a native beforeinput(insertText), which mobile-keyboard
+ * long-paste interception (#6783) intentionally attaches as a text file.
+ */
+async function setComposerDraft(box: Locator, text: string): Promise<void> {
+  await box.evaluate((node: HTMLTextAreaElement, value: string) => {
+    node.focus();
+    Reflect.set(HTMLTextAreaElement.prototype, "value", value, node);
+    node.setSelectionRange(value.length, value.length);
+    node.dispatchEvent(new Event("input", { bubbles: true }));
+  }, text);
+}
+
+export { LONG_MODEL, draft, drawn, measure, setComposerDraft, upload, type Case, type ComposerScrollGeometry, type Draw };

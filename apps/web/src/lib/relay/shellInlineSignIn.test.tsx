@@ -6,11 +6,11 @@ import { exportPublicKey, generateKeyPair } from "../../../../../packages/mux/re
 import { decodeOffer, encodeOffer, type RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
 import { deriveServerId } from "../../../../../packages/crypto/relay-server-proof.ts";
 import { RelayShell, type RelayShellProps } from "../../components/RelayShell.tsx";
-import { beginSignIn, finishSignIn, SIGN_IN_MS, signInReturn } from "../account/signin.ts";
-import { memoryAccountStore, type AccountStore } from "../account/store.ts";
+import { beginSignIn, finishSignIn, SIGN_IN_MS, signInReturn } from "../../../../../packages/account/signin.ts";
+import { memoryAccountStore, type AccountStore } from "../../../../../packages/account/store.ts";
 import type { RelayDevice, ShellDeviceStore } from "./device.ts";
 import { mountRelayShell } from "./shell.tsx";
-import { createShellTestPage } from "./shell.test.tsx";
+import { createShellTestPage } from "./shell.fixture.ts";
 
 const SERVICE = "https://account.ovis.sh";
 const ORIGIN = "https://app.ovis.sh";

@@ -1,4 +1,4 @@
-import type { AgentInfo, AgentSessionInfo, AgentStatus, PaneInfo, PaneLayoutSnapshot, PaneProcessInfo, SessionSnapshot, TabInfo, WorkspaceInfo } from "../protocol/herdr-api.generated.ts";
+import type { AgentInfo, AgentSessionInfo, AgentStatus, PaneInfo, PaneLayoutSnapshot, PaneProcessInfo, SessionSnapshot, TabInfo, WorkspaceInfo } from "../protocol/runtime-api.ts";
 import { HC_OTHER_WORKSPACE_ID } from "../protocol/machines.ts";
 import type { CoreStatusTime, HerdrPane } from "../protocol/protocol.ts";
 import type { Foreground, Status, Terminal } from "./hc-api.generated.ts";
@@ -106,7 +106,7 @@ export function terminalPlatform(cwd: string | undefined, host: CoreHost): Progr
   return cwd.startsWith("/") ? "posix" : null;
 }
 
-export function agentOf(terminal: Pick<HcTerminal, "status" | "foreground"> & { cwd?: string | undefined; argv?: readonly string[] | undefined; pid?: number | null }, host: CoreHost): string | null {
+export function agentOf(terminal: Pick<HcTerminal, "status" | "foreground"> & { cwd?: string | undefined; argv?: readonly string[] | undefined; pid?: number | null | undefined }, host: CoreHost): string | null {
   const front = terminal.foreground;
   const platform = terminalPlatform(front?.cwd || terminal.cwd, host);
   return paneAgent({ reported: terminal.status?.app, foreground: front?.argv?.length ? front.argv : front?.name ? [front.name] : null, foregroundPid: front?.pid ?? null, launcher: terminal.argv?.length ? { argv: terminal.argv, pid: terminal.pid ?? null } : null }, platform);
@@ -389,7 +389,7 @@ export function reportedFacts(status: HcStatus | null | undefined): Pick<HerdrPa
   };
 }
 
-function paneOf(terminal: HcTerminal, workspaceId: string, tabId: string, shown: ReadonlySet<string>, host: CoreHost, firstTurn?: FirstTurn, sessionOf?: SessionOf): HerdrPane {
+export function paneOf(terminal: HcTerminal, workspaceId: string, tabId: string, shown: ReadonlySet<string>, host: CoreHost, firstTurn?: FirstTurn, sessionOf?: SessionOf): HerdrPane {
   const cwd = terminal.foreground?.cwd ?? terminal.cwd;
   const session = sessionOf?.(terminal) ?? null;
   const time = coreStatusTime(terminal.status, terminal.status_ms);

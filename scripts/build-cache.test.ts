@@ -45,6 +45,7 @@ describe("cacheKey", () => {
     changed(keyOf(root, { VITE_FLAG: "1" }));
     changed(keyOf(root, { HERDR_TEST_HOOKS: "1" }));
     changed(keyOf(root, { NODE_ENV: "development" }));
+    changed(keyOf(root, { OVIS_BUILD_COMPRESSION: "fast" }));
     changed(keyOf(root, {}, ["--mode", "shell"]));
     writeFileSync(join(root, ".env"), "VITE_A=1\n");
     changed(keyOf(root));
@@ -123,6 +124,13 @@ describe("cacheKey", () => {
     git(root, "add", "apps/web/src/link");
     git(root, "commit", "-q", "-m", "link");
     expect(cacheKey(root, {}, [])).toEqual({ bypass: "a tracked link where the build reads" });
+  });
+
+  it("reads the account client's package as a build input", () => {
+    const root = checkout();
+    mkdirSync(join(root, "packages", "account"), { recursive: true });
+    writeFileSync(join(root, "packages", "account", "extra.log"), "ignored, beside the package's sources");
+    expect(cacheKey(root, {}, [])).toEqual({ bypass: "ignored files where the build reads" });
   });
 
   it("does not use the cache outside a git checkout", () => {

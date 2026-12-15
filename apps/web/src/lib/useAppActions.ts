@@ -2,7 +2,8 @@ import { useMemo, type Dispatch, type SetStateAction } from "react";
 
 import type { SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
 import { LOCAL_MACHINE, pairedPc, paneStorageId, type Machine } from "../../../../packages/protocol/machines.ts";
-import { createTab, moveTabToWorkspace, moveWorkspace } from "./api/workspaces.ts";
+import { ApiError } from "@ovis/sdk/host";
+import { host } from "./host.ts";
 import { layoutActions } from "./layoutActions.ts";
 import { storedBackgroundFolded, storedWorktreeCollapsed } from "../components/SidebarParts.tsx";
 import type { PaneActions } from "../components/PaneCanvas.tsx";
@@ -19,6 +20,7 @@ import { selectionStill } from "./selectionMark.ts";
 import { lensOwner, type usePaneLens, type usePaneViewPicks } from "./usePaneLens.ts";
 import { appCounted, closeFromPaneMenu, type AppCountingState } from "./appCounting.ts";
 import { catchTypeAhead } from "./typeAhead.ts";
+import { optimisticRoster } from "./optimisticRoster.ts";
 import type { appLayoutOf } from "./machineContext.tsx";
 import type { useSettings } from "./settings.ts";
 import type { usePaneLocked } from "./paneLocks.ts";
@@ -47,6 +49,7 @@ export interface AppActionInputs {
   selectedPane: ReturnType<typeof useSelectedPane>["selectedPane"];
   reorderCoordinator: ReturnType<typeof useRosterLoader>["reorderCoordinator"];
   load: ReturnType<typeof useRosterLoader>["load"];
+  afterTabCreate: ReturnType<typeof useRosterLoader>["afterTabCreate"];
   settings: ReturnType<typeof useSettings>["settings"];
   updateSettings: ReturnType<typeof useSettings>["update"];
   resolvedTheme: ReturnType<typeof useSettings>["resolvedTheme"];
@@ -76,6 +79,7 @@ export interface AppActionInputs {
   machinesRef: ReturnType<typeof useMachinesRef>["machinesRef"];
   /** The PCs the sidebar shows (no hidden one), for Previous/Next agent with no Agents list drawn */
   shownMachinesRef: { readonly current: readonly Machine[] };
+  closeFapIfOpen: () => void;
   followPaneMove: (machineId: string, from: string, to: string) => void;
   moveRefused: ReturnType<typeof useMoveRefused>;
   layoutRefused: ReturnType<typeof useLayoutRefused>;
@@ -107,10 +111,10 @@ export interface AppActionInputs {
 
 /** The app's actions (keys, palette, menus, the sidebar) over App's state, built once per change of what they read. */
 export function useAppActions({
-  selectPane, snapshotRef, selectedPaneId, selectedMachineId, selectedPane, reorderCoordinator, load, settings, updateSettings, resolvedTheme, setView, view,
+  selectPane, snapshotRef, selectedPaneId, selectedMachineId, selectedPane, reorderCoordinator, load, afterTabCreate, settings, updateSettings, resolvedTheme, setView, view,
   terminalPeek, endPeek, setDrawerOpen, setSidebarCollapsed, openSidebarFilter, paneControls, paneActionsRef, setNewSessionMachineId, setNewTab, setNewSessionOpen,
   setSessionHistory, setWorktreeFor, tabStripMounted, appLayout, requestRename, requestCloseTab, selectionRef, movingPanes, selectTarget, selectTargetRef, picks,
-  machinesRef, shownMachinesRef, followPaneMove, moveRefused, layoutRefused, openPalette, lenses, setFindRequest, setSettingsSection, setSettingsOpen, setUpdateRemote, addPcFocusReturn,
+  machinesRef, shownMachinesRef, closeFapIfOpen, followPaneMove, moveRefused, layoutRefused, openPalette, lenses, setFindRequest, setSettingsSection, setSettingsOpen, setUpdateRemote, addPcFocusReturn,
   setAddPcPreset, setMachineDialog, auth, canSignOut, lock, bell, enableNotifications, revealFiles, canReopenPanel, reopenClosedPanel, openWebPage, selectedSearchable,
   requestSearch, split, soloSlot, guideShown, paneLocked
 }: AppActionInputs): AppActions {
@@ -194,7 +198,7 @@ export function useAppActions({
         const drawn = drawnAgentList();
         const list = drawn === null ? null : { visible: drawn.visible.filter(reachable), all: drawn.all };
         const next = stepAgent(list, () => agentStepOrder(shownMachinesRef.current, currentSidebarPins()).filter(reachable), current, direction);
-        if (next) selectTarget(next.machineId, next.paneId);
+        if (next) { closeFapIfOpen(); selectTarget(next.machineId, next.paneId); }
       },
       setView,
       counted: appCounted((): AppCountingState => ({ actions, machineId: selectedMachineId, tabTarget: newTabTarget() !== null })),
@@ -226,14 +230,32 @@ export function useAppActions({
         if (!found) return;
         const asked = selectionRef.current;
         const ahead = catchTypeAhead();
-        let created: Awaited<ReturnType<typeof createTab>>;
+        let created: Awaited<ReturnType<typeof host.workspaces.createTab>>;
         try {
-          created = await createTab({ workspace_id: found.workspace.workspace_id, cwd: found.cwd, label: null, agent: null }, found.machineId);
+          const ask = (cwd: string | null) => host.workspaces.createTab({ workspace_id: found.workspace.workspace_id, cwd, label: null, agent: null }, found.machineId);
+          // the workspace's folder is gone (a removed worktree): asked with no folder, the server starts the tab where a
+          // split would, at home once the workspace's own folder is gone too (#4819)
+          created = await ask(found.cwd).catch((reason: unknown) => {
+            if (found.cwd !== null && reason instanceof ApiError && reason.code === "invalid_cwd") return ask(null);
+            throw reason;
+          });
         } catch (reason) {
           ahead?.drop();
           throw reason;
         }
-        void load();
+        const alreadyInRoster = machinesRef.current.find((machine) => machine.id === found.machineId)?.snapshot?.panes.some((pane) => pane.pane_id === created.pane_id) === true;
+        if (!alreadyInRoster) {
+          optimisticRoster.injectProvisionalTab(found.machineId, {
+            workspaceId: found.workspace.workspace_id,
+            paneId: created.pane_id,
+            tabId: (created as { tab_id?: string }).tab_id,
+            label: null,
+            cwd: found.cwd,
+            agent: null,
+          });
+        }
+        afterTabCreate(() => optimisticRoster.isProvisionalPane(found.machineId, created.pane_id)
+          || !machinesRef.current.find((machine) => machine.id === found.machineId)?.snapshot?.panes.some((pane) => pane.pane_id === created.pane_id));
         const still = selectionStill(asked, selectionRef.current);
         ahead?.handTo(found.machineId, created.pane_id, still);
         if (still) selectTargetRef.current(found.machineId, created.pane_id);
@@ -244,7 +266,7 @@ export function useAppActions({
         const moving = from === null ? null : paneStorageId(machineId, from);
         if (moving !== null) movingPanes.current.add(moving);
         try {
-          const moved = await moveTabToWorkspace(tabId, workspaceId, machineId);
+          const moved = await host.workspaces.moveTabToWorkspace(tabId, workspaceId, machineId);
           if (from === null) return;
           // the pane changed its ID with its workspace: what was kept under the old one, and the view showing it,
           // go with it; the server's pane-moved for the same move finds nothing left to carry
@@ -316,7 +338,7 @@ export function useAppActions({
       sortWorkspacesByName: auth?.role === "watch" ? null : (machineId) => {
         const roster = machinesRef.current.find((machine) => machine.id === machineId);
         if (roster?.snapshot == null || roster.state !== "connected" || roster.view_only === true) return;
-        sortWorkspacesByName(reorderCoordinator, machineId, roster.snapshot.workspaces, pinnedWorkspaceIds(currentSidebarPins(), machineId), (move) => moveWorkspace(move.workspaceId, move.insertIndex, machineId))
+        sortWorkspacesByName(reorderCoordinator, machineId, roster.snapshot.workspaces, pinnedWorkspaceIds(currentSidebarPins(), machineId), (move) => host.workspaces.moveWorkspace(move.workspaceId, move.insertIndex, machineId))
           .catch((err: unknown) => moveRefused(err));
       },
       toggleTheme: () => updateSettings({ theme: resolvedTheme === "dark" ? "light" : "dark" }),
@@ -339,7 +361,7 @@ export function useAppActions({
       renameTabOf: auth?.role === "watch" || guideShown ? null : askTabOf(requestRename),
       closeTabOf: auth?.role === "watch" || guideShown ? null : askTabOf(requestCloseTab),
     }),
-    [closeOffered, tabCloseOffered, requestCloseTab, requestRename, auth?.role, guideShown, revealFiles, canReopenPanel, reopenClosedPanel, selectPane, selectTarget, selectedPaneId, selectedPane?.own_tab, selectedMachineId, appLayout, reorderCoordinator, tabStripMounted, setView, view, terminalPeek, endPeek, updateSettings, resolvedTheme, canSignOut, lock, bell.run, enableNotifications, load, layoutRefused, moveRefused, lenses, openSidebarFilter, selectedSearchable, requestSearch, split, soloSlot, settings.webLinks, settings.sidebarBackgroundWorkspaces, openWebPage],
+    [closeOffered, tabCloseOffered, requestCloseTab, requestRename, auth?.role, guideShown, revealFiles, canReopenPanel, reopenClosedPanel, selectPane, selectTarget, closeFapIfOpen, selectedPaneId, selectedPane?.own_tab, selectedMachineId, appLayout, reorderCoordinator, tabStripMounted, setView, view, terminalPeek, endPeek, updateSettings, resolvedTheme, canSignOut, lock, bell.run, enableNotifications, load, afterTabCreate, layoutRefused, moveRefused, lenses, openSidebarFilter, selectedSearchable, requestSearch, split, soloSlot, settings.webLinks, settings.sidebarBackgroundWorkspaces, openWebPage],
   );
   return actions;
 }

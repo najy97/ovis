@@ -43,6 +43,7 @@ interface Inst {
   replaced(revoke: (paneId: string, fault: Fault) => void): void;
   hold(owner: string, paneId?: string, fault?: Fault): void;
   holdPane(paneId: string, fault: Fault): void;
+  holdQueued(paneId: string, fault: Fault): void;
   move(from: string, to: string, fault: Fault): void;
   expire(): string[];
 }
@@ -245,6 +246,41 @@ class Violation extends Error { constructor(readonly rule: Rule, readonly why: s
 
 export interface Result { config: Config; states: number; ms: number; /** breaks whose path lacked the `via` steps */ passed: number; broken: null | { rule: Rule; why: string; steps: { label: string; after: string }[] } }
 
+/**
+ * The 64-bit hashes of the states seen, in typed arrays (two 32-bit halves a slot, linear probing): about 12 bytes a
+ * hash, where a Set of bigints holds an object and an entry for each. The same hashes as before, so the same states.
+ */
+class HashSet {
+  private hi = new Uint32Array(1 << 20);
+  private lo = new Uint32Array(1 << 20);
+  private used = new Uint8Array(1 << 20);
+  private count = 0;
+
+  /** adds `hash`, an unsigned 64-bit Bun.hash value; false when it was already there. Its key is the value mod 2^64, so `7` and
+   * `7n` are one key here: fine for Bun.hash, which returns one form for one value, not for a caller that mixes them */
+  add(hash: number | bigint): boolean {
+    const value = BigInt.asUintN(64, BigInt(hash));
+    const hi = Number(value >> 32n), lo = Number(value & 0xffff_ffffn);
+    if (!this.put(hi, lo)) return false;
+    if (++this.count * 4 > this.used.length * 3) this.grow();
+    return true;
+  }
+
+  private put(hi: number, lo: number): boolean {
+    const mask = this.used.length - 1;
+    for (let slot = (lo ^ Math.imul(hi, 0x9e37_79b1)) & mask; ; slot = (slot + 1) & mask) {
+      if (this.used[slot] === 0) { this.used[slot] = 1; this.hi[slot] = hi; this.lo[slot] = lo; return true; }
+      if (this.hi[slot] === hi && this.lo[slot] === lo) return false;
+    }
+  }
+
+  private grow(): void {
+    const { hi, lo, used } = this;
+    this.hi = new Uint32Array(used.length * 2); this.lo = new Uint32Array(used.length * 2); this.used = new Uint8Array(used.length * 2);
+    for (let slot = 0; slot < used.length; slot++) if (used[slot] === 1) this.put(hi[slot]!, lo[slot]!);
+  }
+}
+
 export async function explore(config: Config, limit = 60_000_000): Promise<Result> {
   const started = performance.now();
   const Class = await loadClass(config.variant);
@@ -398,8 +434,15 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     else if (w.turn === null || inQueue) w.aq.push(task.id);
     else w.turn = "queue";
   };
+  // pending-dispatch.ts keeps the original pane id across the await, even when the row itself has moved.
+  const holdSteer = (w: World, inst: Inst, task: Task): void => {
+    inst.holdQueued(task.lane, F("pending_target_changed"));
+    inst.settle(item(inst, task.id), F("pending_target_changed"), false, false);
+    if (task.pc === "rpc_wait" && task.lane === w.pane) handOver(w, inst);
+    end(w, task);
+  };
   const uncertain = (w: World, inst: Inst, task: Task): void => {
-    // pending.ts dispatchPendingText: once `wrote` is set every failure is submit_changed, which dispatchPending settles uncertain
+    // dispatchPending settles submit_changed as uncertain when the write may have reached the agent.
     inst.settle(item(inst, task.id), F("submit_changed"), true, false);
     end(w, task);
   };
@@ -621,6 +664,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         else add(`accepted to ${t0.hold ? "hold" : "queue"} (observe ${t0.ctx}, enqueue)`, accept);
         // pending.ts: a send typed at once asks Codex's own server first (sendCodexTextAsData)
         if (config.served && !t0.lost && resting(t0.ctx) && !t0.hold && !inst0.waiting(t0.lane)) {
+          add("Codex no longer proves the target thread: refused before turn/start", (w, _inst, task) => end(w, task));
           if (serverAtRest(w0)) add("nothing waits: typed at once as a turn, the request reaches Codex's server, at rest", (w, inst, task) => {
             if (config.atOnce && checks("NoAutomaticEnterIntoQueuedTurn") && w.waits.length > 0 && (w.turn === "queue" || w.aq.length > 0)) {
               throw new Violation("NoAutomaticEnterIntoQueuedTurn", `${task.id}, sent to the queue, was sent at once while the agent ${w.turn === "queue" ? "is on" : "has yet to begin"} the turn of ${w.waits[0]!.by}, whose wait is still open`);
@@ -665,7 +709,8 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         else if (t0.ctx === "blocked") add("the agent waits for an answer: put off (observe blocked)", putOff("agent_blocked", "blocked"));
         else {
           add("pasted", (_w, _inst, task) => { task.pc = "pasted"; });
-          add("refused before the paste: held", (w, inst, task) => { inst.settle(item(inst, task.id), F("target_changed"), false, false); end(w, task); });
+          // Includes sendCodexTextAsData losing the target before turn/start.
+          add("refused before the paste: held", (w, inst, task) => { inst.settle(item(inst, task.id), F("pending_target_changed"), false, false); end(w, task); });
           add("a prompt is on the screen: put off (observe blocked)", putOff("agent_blocked", "blocked"));
           // composer.ts refuseClaudeDialog: Claude's record names a dialog (ClaudeDialogRefusal), and its record is read again later
           if (config.agent === "claude") add("Claude's record names a dialog: put off (observe blocked), its record read again later", (w, inst, task) => {
@@ -737,12 +782,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       }
       if (t0.kind === "steer" && t0.pc === "rpc_loaded") {
         add("refused before Codex's steer: held", (w, inst, task) => { inst.settle(item(inst, task.id), F("submit_timeout"), false, false); end(w, task); });
-        add("Codex's loaded threads changed: held, with what waits behind it", (w, inst, task) => {
-          const it = item(inst, task.id);
-          inst.holdPane(it.paneId, F("pending_target_changed"));
-          inst.settle(it, F("pending_target_changed"), false, false);
-          end(w, task);
-        });
+        add("Codex's loaded threads changed: held, with what waits behind it", holdSteer);
         if (!t0.lost) {
           add("Codex's app server leaves the send to the terminal", (_w, _inst, task) => { task.rpcTried = true; task.enterMark = -2; task.pc = "sclaimed"; });
           if (config.free || config.lateEvents || w0.q.length === 0) {
@@ -758,12 +798,17 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
                 task.pc = "rpc_sent";
               });
             }
-            add("committing (steering via Codex's app server); steer fails: uncertain", (w, inst, task) => {
+            add("committing (steering via Codex's app server); waiting for Codex's reply without delivery", (w, inst, task) => {
               commitRpc(w, inst, task);
-              uncertain(w, inst, task);
+              task.pc = "rpc_wait";
             });
           }
         }
+        return;
+      }
+      if (t0.kind === "steer" && t0.pc === "rpc_wait") {
+        add("Codex refuses the steer: held, with what waits behind it", holdSteer);
+        add("Codex's app server reply is lost: uncertain", uncertain);
         return;
       }
       if (t0.kind === "steer" && t0.pc === "rpc_sent") {
@@ -891,12 +936,28 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
   let passed = 0;
   const stepsOf = (from: string): Step[] => { const w = JSON.parse(from) as World; return steps(w, restore(w.c)); };
   // a state is known by a 64-bit hash of its text; the queue keeps the text until the state has been expanded
-  const seen = new Set<number | bigint>();
-  const parent: number[] = [];
-  const via: string[] = [];
-  const queue: string[] = [];
+  const seen = new HashSet();
+  // for each state, the state it was reached from and the step that reached it, as its place in `stepNames`, in typed
+  // columns: read only to rebuild the path to a break
+  let parent = new Int32Array(1 << 20), via = new Int32Array(1 << 20), states = 0;
+  const reached = (from: number, step: number): void => {
+    if (states === parent.length) {
+      const grownParent = new Int32Array(states * 2), grownVia = new Int32Array(states * 2);
+      grownParent.set(parent); grownVia.set(via); parent = grownParent; via = grownVia;
+    }
+    parent[states] = from; via[states] = step; states++;
+  };
+  const stepNames: string[] = [""];
+  const stepIndex = new Map<string, number>([["", 0]]);
+  const stepNumber = (label: string): number => {
+    let index = stepIndex.get(label);
+    if (index === undefined) { index = stepNames.push(label) - 1; stepIndex.set(label, index); }
+    return index;
+  };
+  // the texts of the states not yet expanded: state `first` and every later one
+  let queue: string[] = [], first = 0;
   const start = JSON.stringify(init);
-  seen.add(Bun.hash(start)); parent.push(-1); via.push(""); queue.push(start);
+  seen.add(Bun.hash(start)); reached(-1, 0); queue.push(start);
   let broken: Result["broken"] = null;
   // VTG_STEPS=1 lists how often each kind of step was taken: a kind that never is has become unreachable
   const kinds = process.env["VTG_STEPS"] ? new Map<string, number>() : null;
@@ -912,9 +973,11 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       ...(w.told ? [`the queue waits for a turn's end Codex's server tells${w.told.over ? ", which the agent has ended" : ""}`] : []),
     ].join("; ");
   };
-  for (let at = 0; at < queue.length && broken === null; at++) {
-    const from = queue[at]!;
-    queue[at] = "";
+  for (let at = 0; at < states && broken === null; at++) {
+    const from = queue[at - first]!;
+    queue[at - first] = "";
+    // drop the slots of the states already expanded
+    if (at - first >= 1 << 20) { queue = queue.slice(at - first + 1); first = at + 1; }
     for (const step of stepsOf(from)) {
       let next: World;
       try { next = await take(from, step); }
@@ -922,7 +985,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         if (!(error instanceof Violation)) throw error;
         if (taken((JSON.parse(from) as World).via, step[0]) < needles.length) { passed++; continue; }
         const labels: string[] = [step[0]];
-        for (let up = at; parent[up]! >= 0; up = parent[up]!) labels.unshift(via[up]!);
+        for (let up = at; parent[up]! >= 0; up = parent[up]!) labels.unshift(stepNames[via[up]!]!);
         const path: { label: string; after: string }[] = [];
         let state = start;
         for (const label of labels.slice(0, -1)) {
@@ -937,12 +1000,12 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       if (kinds) { const kind = step[0].replace(/\b[XYZW]\b/g, "M").replace(/\b[ab]\b/g, "page"); kinds.set(kind, (kinds.get(kind) ?? 0) + 1); }
       const text = JSON.stringify(next);
       const hash = Bun.hash(text);
-      if (seen.has(hash)) continue;
-      seen.add(hash); parent.push(at); via.push(step[0]); queue.push(text);
-      if (process.env["VTG_PROGRESS"] && parent.length % 100_000 === 0) console.error(`${config.name}: ${parent.length} states, ${queue.length - at} to go, ${Math.round((performance.now() - started) / 1000)} s`);
-      if (parent.length > limit) throw new Error(`${config.name}: more than ${limit} states; the bounds grew`);
+      if (!seen.add(hash)) continue;
+      reached(at, stepNumber(step[0])); queue.push(text);
+      if (process.env["VTG_PROGRESS"] && states % 100_000 === 0) console.error(`${config.name}: ${states} states, ${states - at} to go, ${Math.round((performance.now() - started) / 1000)} s`);
+      if (states > limit) throw new Error(`${config.name}: more than ${limit} states; the bounds grew`);
     }
   }
   if (kinds) for (const [kind, count] of [...kinds].sort(([a], [b]) => a.localeCompare(b))) console.error(`${String(count).padStart(9)}  ${kind}`);
-  return { config, states: parent.length, ms: Math.round(performance.now() - started), passed, broken };
+  return { config, states, ms: Math.round(performance.now() - started), passed, broken };
 }

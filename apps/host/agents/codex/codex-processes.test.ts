@@ -4,17 +4,27 @@ import * as fs from "node:fs";
 import { appendFileSync, closeSync, mkdirSync, mkdtempSync, openSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asCodexTitle, codexOpenRollout, codexProcessesOf, codexTranscriptPath, limitCodexHistoryForTests, windowsShellCodex } from "./codex.ts";
+import { codexOpenRollout, codexTranscriptPath } from "./codex.ts";
+import { codexDisplayProcess, codexDisplayRollout } from "./codex-display.ts";
+import { watchCodexResume } from "./codex-resume-hint.ts";
+import { resumeReport } from "../resume-report.ts";
+import * as runtime from "../../runtime/capabilities.ts";
+import * as pages from "../../panes/transcript-pages.ts";
 import type { ProcessRow } from "../../platform/windows-processes.ts";
 import * as codexModule from "./codex.ts";
-import * as conversationModule from "../../panes/conversation.ts";
+import * as transcriptPaths from "../../panes/transcript-paths.ts";
 import * as processStart from "../../platform/process-start.ts";
 import { processStartedAt } from "../../platform/process-start.ts";
 import * as kiro from "./kiro-terminal.ts";
 import * as tmux from "./tmux-terminal.ts";
 import * as restartManager from "../../platform/windows-restart-manager.ts";
 import * as herdr from "../../herdr/client.ts";
-import { paneTranscript } from "../../panes/conversation.ts";
+import { paneConversation } from "../../panes/conversation.ts";
+import { handlePromptRequest } from "../../panes/prompt.ts";
+import { paneTranscript } from "../../panes/transcript-paths.ts";
+import { limitCodexHistoryForTests } from "./codex-held-threads.ts";
+import { codexProcessesOf, windowsShellCodex } from "./codex-processes.ts";
+import { asCodexTitle } from "./codex-titles.ts";
 import type { SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
 
 const thread = "01a0c7a1-56d9-7e20-9f08-f7a2d973bc01";
@@ -38,6 +48,8 @@ let shellPid: number | undefined;
 let processReads: ({ pid: number; name?: string; argv?: string[] }[] | null)[];
 let failedReads: Set<number>;
 let ownReads: number;
+let onKeys: ((key: string) => void) | undefined;
+let onProcessRead: (() => void) | undefined;
 const children: ReturnType<typeof Bun.spawn>[] = [];
 
 beforeEach(() => {
@@ -61,6 +73,8 @@ beforeEach(() => {
   processReads = [];
   failedReads = new Set();
   ownReads = 0;
+  onKeys = undefined;
+  onProcessRead = undefined;
   shellPid = undefined;
   peerScreens = new Map();
   foreground = [];
@@ -75,7 +89,12 @@ beforeEach(() => {
       data(socket, chunk) {
         socket.data.buffer += chunk.toString();
         if (!socket.data.buffer.includes("\n")) return;
-        const request = JSON.parse(socket.data.buffer) as { id: string; method: string; params?: { pane_id?: string } };
+        const request = JSON.parse(socket.data.buffer) as { id: string; method: string; params?: { pane_id?: string; keys?: string[] } };
+        if (request.method === "pane.send_keys" && onKeys) {
+          for (const key of request.params?.keys ?? []) onKeys(key);
+          socket.end(`${JSON.stringify({ id: request.id, result: {} })}\n`);
+          return;
+        }
         const peerScreen = peerScreens.get(request.params?.pane_id ?? "");
         if (request.method === "agent.get" && unlabelled) {
           socket.end(`${JSON.stringify({ id: request.id, error: { code: "agent_not_found", message: "outer shell" } })}\n`);
@@ -89,6 +108,7 @@ beforeEach(() => {
           socket.end(`${JSON.stringify({ id: request.id, error: { code: "internal", message: "fixture failure" } })}\n`);
           return;
         }
+        if (request.method === "pane.process_info" && request.params?.pane_id === root) onProcessRead?.();
         const own = request.method === "pane.process_info" && request.params?.pane_id === root && processReads.length > 0 ? processReads.shift() : undefined;
         const result = request.method === "pane.get" ? { pane: { pane_id: root, cwd: root, ...(title === null ? {} : { terminal_title: title, terminal_title_stripped: title }), ...(reportedSession === null ? {} : { agent_session: reportedSession }) } }
           : request.method === "agent.get" ? { agent: { ...agentFolders, ...(title === null ? {} : { terminal_title: title, terminal_title_stripped: title }), ...(reportedSession === null ? {} : { agent_session: reportedSession }) } }
@@ -935,7 +955,7 @@ it.skipIf(process.platform === "win32")("does not read a rollout renamed over th
   const foreign = join(root, "foreign.jsonl");
   writeFileSync(foreign, JSON.stringify({ type: "session_meta", payload: { id: "foreign", cwd: root } }) + "\n");
   // the real resolver proves the held rollout; another file is renamed over it before the outcome read's stat
-  expect(await conversationModule.readCommandTranscript(root)).not.toBeNull();
+  expect(await transcriptPaths.readCommandTranscript(root)).not.toBeNull();
   const resolver = codexModule.codexTranscriptPath;
   let swapped = false;
   const swap = spyOn(codexModule, "codexTranscriptPath").mockImplementation(async (...args: Parameters<typeof resolver>) => {
@@ -944,7 +964,7 @@ it.skipIf(process.platform === "win32")("does not read a rollout renamed over th
     return chosen;
   });
   try {
-    expect(await conversationModule.readCommandTranscript(root)).toBeNull();
+    expect(await transcriptPaths.readCommandTranscript(root)).toBeNull();
     expect(swapped).toBe(true);
   } finally { swap.mockRestore(); }
 });
@@ -1055,6 +1075,148 @@ function otherFolderThread(messages: { type: string; message: string }[] = [{ ty
   db.close();
   return rollout;
 }
+
+async function foregroundTui(readable = false): Promise<void> {
+  const child = Bun.spawn(["python3", "-c", [
+    "import ctypes, fcntl, sys",
+    "db = open(sys.argv[1])",
+    "fcntl.lockf(db, fcntl.LOCK_SH, 510, 1073741826)",
+    ...(readable ? [] : ["assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0"]),
+    "print('READY', flush=True)",
+    "sys.stdin.read()",
+  ].join("\n"), join(home, "state_5.sqlite")], { env: { ...process.env, CODEX_HOME: home }, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  children.push(child);
+  expect(await firstLine(child.stdout)).toBe("READY\n");
+  shellPid = child.pid;
+  foreground = [{ pid: child.pid, argv: ["codex"] }];
+}
+
+it.skipIf(process.platform !== "linux" || process.getuid?.() === 0).each(["unloaded", "identical", "distinct"])(
+  "checks a hidden Codex against the threads loaded outside the terminal folder: %s", async scenario => {
+    const request = { type: "user_message", message: "Which conversation is this?" };
+    writeFileSync(path, [
+      { type: "session_meta", payload: { id: thread, cwd: root } },
+      { type: "event_msg", payload: request },
+      { type: "event_msg", payload: { type: "item_completed", turn_id: "a", item: { type: "UserMessage", content: [{ type: "input_text", text: request.message }] } } },
+      { type: "event_msg", payload: { type: "agent_message", message: answer } },
+      { type: "event_msg", payload: { type: "task_complete", turn_id: "a", last_agent_message: answer } },
+    ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+    otherFolderThread([request, { type: "agent_message", message: scenario === "distinct" ? otherAnswer : answer }]);
+    await loaded(...(scenario === "unloaded" ? [other] : [thread, other]));
+    await foregroundTui();
+    screen = `› ${request.message}\n\n• ${answer}\n\n  Worked for <1s • 22:10\n\n› Ask Codex to do anything\n\n  gpt-5.4 default · /work\n  ← for agents · ? for shortcuts`;
+    const before = process.env["CODEX_HOME"];
+    process.env["CODEX_HOME"] = home;
+    try {
+      const found = await transcriptPath(root, root, home, undefined, false, true);
+      if (scenario === "distinct") expect(found).toBe(path);
+      else expect(found).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env["CODEX_HOME"]; else process.env["CODEX_HOME"] = before;
+    }
+  },
+);
+
+it.skipIf(process.platform !== "linux" || process.getuid?.() === 0).each([
+  "streaming", "readable streaming", "before POST", "while opening", "menu replaced", "skip after Down", "next question",
+])(
+  "keeps Codex history and queue input on the current question: %s", async scenario => {
+    const streaming = scenario.endsWith("streaming");
+    const cleanup = scenario === "next question";
+    const prompts = ["Describe orchard A", "Describe orchard B", "Describe orchard C"];
+    const answers = [answer, otherAnswer, "A separate field sample shows how the valley's fruit trees respond to heavy rain in late summer."];
+    const ask = (id: string, title: string) => ({ type: "response_item", payload: { type: "function_call", name: "request_user_input_async",
+      call_id: id, arguments: JSON.stringify({ questions: [{ title, options: ["train", "test"] }] }) } });
+    const ids = scenario === "readable streaming" ? [thread, other, "01a16b22-7e1f-7072-8897-d5e46a0d5f2f"]
+      : streaming || scenario === "before POST" || scenario === "while opening" ? [thread, other] : [thread];
+    const db = new Database(join(home, "state_5.sqlite"));
+    for (const [i, id] of ids.entries()) {
+      const file = join(home, "sessions", `rollout-${id}.jsonl`);
+      if (i > 0) db.query("INSERT INTO threads VALUES (?, ?, ?, 0, NULL, 1, 1, 'cli')").run(id, file, root);
+      const rows: unknown[] = [
+        { type: "session_meta", payload: { id, source: "cli", cwd: root } },
+        { type: "event_msg", payload: { type: "task_started", turn_id: id } },
+        said("user_message", prompts[i]!),
+      ];
+      if (!streaming || i !== 1) rows.push(said("agent_message", answers[i]!));
+      if (!streaming) rows.push(ask("same", "Which split?"));
+      else if (i !== 1) rows.push({ type: "event_msg", payload: { type: "task_complete", turn_id: id, last_agent_message: answers[i] } });
+      if (cleanup) rows.push(ask("follow", "Which metric?"));
+      writeFileSync(file, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    }
+    db.close();
+    await loaded(...ids);
+    await foregroundTui(scenario === "readable streaming");
+    const before = process.env["CODEX_HOME"];
+    process.env["CODEX_HOME"] = home;
+    try {
+      if (streaming) {
+        screen = `› ${prompts[1]}\n\n• ${answer}\n\n• Working (5s • esc to interrupt)\n\n› Ask Codex to do anything\n  gpt-5.4 default · /work\n`;
+        await expect(paneTranscript(root)).rejects.toMatchObject({ message: "no_session_path" });
+        await expect(paneConversation(root)).rejects.toMatchObject({ message: "no_session_path" });
+        return;
+      }
+      const frame = (i: number) => `› ${prompts[i]}\n\n• ${answers[i]}\n`;
+      const collapsed = "• WAITING\n• Queued follow-up inputs\n  ? 1 question · 8s\n    alt+↑ to answer\n› Ask Codex to do anything\n  GPT-6-Sol xhigh · ~/lab · Context 97% left\n";
+      const opened = "• Queued follow-up inputs\n  Which split?\n  › 1. train\n    2. test\n    3. Other\n  enter submit   ctrl+] skip   alt+↓ main prompt\n";
+      const next = opened.replace("Which split?", "Which metric?");
+      const keys: string[] = [];
+      onKeys = key => {
+        keys.push(key);
+        if (key === "alt+up") screen = frame(scenario === "while opening" ? 1 : 0)
+          + (cleanup ? opened.replace("  Which split?", "  1 of 2\n  Which split?") : opened);
+        if (key === "down") screen = frame(0) + opened.replace("› 1.", "  1.").replace("  2.", "› 2.");
+        if (key === "enter" && cleanup) {
+          const questionItemId = JSON.stringify(["request_user_input_async", "same", 0]);
+          const text = `<send_user_message_question_reply>${JSON.stringify([{ questionItemId }])}</send_user_message_question_reply>`;
+          appendFileSync(path, JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } }) + "\n");
+          screen = frame(0) + next;
+        } else if (key === "enter") screen = "› Ask Codex to do anything\n";
+        if (key === "alt+down") screen = frame(0) + collapsed;
+      };
+      const url = new URL("http://localhost/api/pane/prompt");
+      url.searchParams.set("pane_id", root);
+      const card = async () => {
+        const reply = await handlePromptRequest(new Request(url), url);
+        const { prompt } = await reply!.json() as { prompt: { id: string; question: string } };
+        expect(prompt?.question).toBe("Which split?");
+        return prompt;
+      };
+      screen = frame(0) + (cleanup ? collapsed.replace("1 question", "2 questions") : collapsed);
+      const first = await card();
+      if (scenario === "before POST") {
+        screen = frame(1) + collapsed;
+        expect((await card()).id).not.toBe(first.id);
+      }
+      const post = new URL("/api/pane/prompt/answer", url);
+      const move = scenario === "skip after Down";
+      const body = JSON.stringify({ pane_id: root, prompt_id: first.id, option_index: move ? 1 : 0 });
+      let replaced = false;
+      const beforeKey = async () => {
+        if (scenario !== "menu replaced" && !(move && keys.includes("down"))) return;
+        onProcessRead = () => {
+          onProcessRead = undefined;
+          replaced = true;
+          if (move) {
+            appendFileSync(path, JSON.stringify(ask("next", "Which metric?")) + "\n");
+            screen = frame(0) + next;
+          } else screen = frame(0) + collapsed.replace("Ask Codex to do anything", "unfinished personal draft");
+        };
+      };
+      const reply = await handlePromptRequest(new Request(post, { method: "POST", body }), post, { beforeKey });
+      if (scenario === "menu replaced" || move) expect(replaced).toBe(true);
+      if (cleanup) {
+        expect(reply?.status).toBe(200);
+        expect(keys).toEqual(["alt+up", "enter", "alt+down"]);
+      } else {
+        expect(reply?.status).toBe(409);
+        expect(keys).toEqual(scenario === "before POST" ? [] : move ? ["alt+up", "down"] : ["alt+up"]);
+      }
+    } finally {
+      if (before === undefined) delete process.env["CODEX_HOME"]; else process.env["CODEX_HOME"] = before;
+    }
+  },
+);
 
 /** The title Codex 0.163.0 sets with its thread-id item: the id shortened to 29 characters. */
 const shortened = `Use the other folder | elsewhere | ${other.slice(0, 29)}...`;
@@ -1250,6 +1412,23 @@ describe("the thread id a Codex pane's terminal title shows, from another folder
       expect(await resolve()).toBeNull();
     }
   });
+
+  it("offers no thread for a shortened id two unarchived threads start with, and the one left once the other is archived", async () => {
+    const rollout = otherFolderThread();
+    const twin = `${other.slice(0, 29)}fffffff`;
+    const db = new Database(join(home, "state_5.sqlite"));
+    db.query("INSERT INTO threads (id, rollout_path, cwd, archived, agent_role, created_at, updated_at, source) VALUES (?, ?, ?, 0, NULL, 2, 2, 'cli')")
+      .run(twin, join(home, "sessions", `rollout-${twin}.jsonl`), join(root, "elsewhere"));
+    db.close();
+    foreground = picker;
+    title = shortened;
+    screen = otherAnswer;
+    expect(await resolve()).toBeNull();
+    const archive = new Database(join(home, "state_5.sqlite"));
+    archive.query("UPDATE threads SET archived = 1 WHERE id = ?").run(twin);
+    archive.close();
+    expect(await resolve()).toBe(rollout);
+  });
 });
 
 /**
@@ -1306,7 +1485,7 @@ async function holding(ids: string[], kind: "readable" | "unreadable"): Promise<
 
 /**
  * A Codex TUI on `--remote unix://<socket>` beside the app server its launcher started (apps/host/approvals/codex.ts):
- * the listener can be its child or sibling. Its command line names `listen`, it binds `bound`, has `held`
+ * the listener can be its child, sibling, or an independent server. Its command line names `listen`, it binds `bound`, has `held`
  * open, and write-flocks `locked`. The fixture is ready only after it accepts the TUI's connection. Until the test ends,
  * the `ss` first on the PATH names the TUI as that connection's peer, as `ss` does on a kernel that answers unix_diag:
  * one built without it (CONFIG_UNIX_DIAG unset) names no peer, so the real one only proves the pair there.
@@ -1314,6 +1493,7 @@ async function holding(ids: string[], kind: "readable" | "unreadable"): Promise<
 async function besideOwnServer(socket: string, listen: string, held: string[], locked: string[], options: {
   readonly bound?: string;
   readonly child?: boolean;
+  readonly externalResume?: string;
   /** a second client is connected and accepted too */
   readonly second?: boolean;
   /** the TUI closes its connection once the server accepted it, and holds no other unix stream */
@@ -1323,21 +1503,27 @@ async function besideOwnServer(socket: string, listen: string, held: string[], l
   const child = Bun.spawn(["python3", "-c", [
     "import fcntl, json, os, signal, socket, sys",
     "codex, listen, held, locked, path, child, second, dropped = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4]), sys.argv[5][len('unix://'):], sys.argv[6] == 'child', sys.argv[7] == 'second', sys.argv[8] == 'dropped'",
+    "tcp = listen.startswith('ws://')",
+    "host = '::1' if listen.startswith('ws://[::1]') else '127.0.0.1'",
+    "family = (socket.AF_INET6 if host == '::1' else socket.AF_INET) if tcp else socket.AF_UNIX",
     "up, listening = os.pipe()",
     "ready, accepted = os.pipe()",
     "inodes, told = os.pipe()",
     "def start_server():",
     "  if os.fork() != 0: return",
+    "  if sys.argv[6] == 'external' and os.fork() != 0: os.wait(); os._exit(0)",
     "  for path in held:",
     "    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT)",
     "    if path in locked: fcntl.flock(fd, fcntl.LOCK_EX)",
     "    os.set_inheritable(fd, True)",
     "  bound = sys.argv[5][len('unix://'):]",
-    "  os.makedirs(os.path.dirname(bound), exist_ok=True)",
-    "  server_socket = socket.socket(socket.AF_UNIX)",
-    "  server_socket.bind(bound)",
+    "  if not tcp: os.makedirs(os.path.dirname(bound), exist_ok=True)",
+    "  server_socket = socket.socket(family)",
+    "  server_socket.bind((host, 0) if tcp else bound)",
+    "  port = server_socket.getsockname()[1] if tcp else 0",
+    "  endpoint = listen[:-1] + str(port) if tcp else listen",
     "  server_socket.listen()",
-    "  os.write(listening, b'x')",
+    "  os.write(listening, str(port).encode())",
     "  client, _ = server_socket.accept()",
     "  os.write(told, b's %d\\n' % os.fstat(client.fileno()).st_ino)",
     "  extra = server_socket.accept()[0] if second else None",
@@ -1345,23 +1531,24 @@ async function besideOwnServer(socket: string, listen: string, held: string[], l
     "  os.set_inheritable(server_socket.fileno(), True)",
     "  os.set_inheritable(client.fileno(), True)",
     "  os.set_inheritable(accepted, True)",
-    "  os.execv(sys.executable, [codex, '-c', f'import os,signal; os.write({accepted}, str(os.getpid()).encode()); signal.pause()', 'app-server', '--listen', listen])",
+    "  os.execv(sys.executable, [codex, '-c', f'import os,signal; os.write({accepted}, (str(os.getpid()) + \" {port}\").encode()); signal.pause()', 'app-server', '--listen', endpoint])",
     "if not child: start_server()",
     "tui = os.fork()",
     "if tui == 0:",
     "  if child: start_server()",
-    "  os.read(up, 1)",
-    "  connection = socket.socket(socket.AF_UNIX)",
-    "  connection.connect(path)",
+    "  port = int(os.read(up, 16))",
+    "  endpoint = (host, port) if port else path",
+    "  connection = socket.socket(family)",
+    "  connection.connect(endpoint)",
     "  os.write(told, b'c %d\\n' % os.fstat(connection.fileno()).st_ino)",
-    "  if second: other = socket.socket(socket.AF_UNIX); other.connect(path)",
+    "  if second: other = socket.socket(connection.family); other.connect(endpoint)",
     // its stdio, inherited from this fixture, are connected unix streams too (as Bun spawns): a TUI's are its pty
     "  if dropped:",
     "    connection.close()",
     "    for fd in (0, 1, 2): os.dup2(os.open(os.devnull, os.O_RDWR), fd)",
     "  signal.pause()",
     "  os._exit(0)",
-    "server = int(os.read(ready, 32))",
+    "server, port = map(int, os.read(ready, 32).split())",
     "said = b''",
     "while said.count(b'\\n') < 2: said += os.read(inodes, 64)",
     "ends = dict(line.split(b' ') for line in said.split(b'\\n') if line)",
@@ -1369,22 +1556,24 @@ async function besideOwnServer(socket: string, listen: string, held: string[], l
     "  for pid in (tui, server): os.kill(pid, signal.SIGKILL)",
     "  os._exit(0)",
     "signal.signal(signal.SIGTERM, stop)",
-    "print(tui, int(ends[b's']), int(ends[b'c']), flush=True)",
+    "print(tui, int(ends[b's']), int(ends[b'c']), port, flush=True)",
     "sys.stdin.read()",
     "stop()",
-  ].join("\n"), join(bin, "codex"), listen, JSON.stringify(held), JSON.stringify(locked), options.bound ?? listen, options.child ? "child" : "sibling", options.second ? "second" : "one", options.dropped ? "dropped" : "kept"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  ].join("\n"), join(bin, "codex"), listen, JSON.stringify(held), JSON.stringify(locked), options.bound ?? listen, options.child ? "child" : options.externalResume ? "external" : "sibling", options.second ? "second" : "one", options.dropped ? "dropped" : "kept"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   children.push(child);
-  const [tui = 0, accepted, peer] = (await firstLine(child.stdout)).trim().split(" ").map(Number);
+  const [tui = 0, accepted, peer, port] = (await firstLine(child.stdout)).trim().split(" ").map(Number);
   writeFileSync(join(bin, "ss"), `#!/bin/sh\n'${Bun.which("ss")}' "$@" | awk '$1 == "u_str" && $(NF-2) == ${accepted} && $NF == 0 { $NF = ${peer} } { print }'\n`, { mode: 0o755 });
   process.env.PATH = `${bin}:${process.env.PATH}`;
-  foreground = [{ pid: tui, name: "codex", argv: [join(bin, "codex"), "--remote", `unix://${socket}`] }];
+  const argv = [join(bin, "codex"), "--remote", port ? listen.slice(0, -1) + port : `unix://${socket}`];
+  if (options.externalResume) argv.push("resume", options.externalResume);
+  foreground = [{ pid: tui, name: "codex", argv }];
   return tui;
 }
 
 describe("a Codex TUI on the app server its own launcher started (codex --remote)", () => {
   const served = "01a21926-fab0-7380-8781-a54f0544e7a5";
   const other = "01a21931-27d9-7fe2-a119-2c0d822e4809";
-  const shown = "An answer the screen still shows from before a /new.";
+  const shown = "The screen still shows this detailed explanation from the earlier conversation, before the user started a new thread.";
   const launchIt = (name: string, test: () => Promise<void>) => it.skipIf(process.platform !== "linux")(name, test, 20_000);
   let socket: string;
   let rollout: string;
@@ -1415,6 +1604,71 @@ describe("a Codex TUI on the app server its own launcher started (codex --remote
     expect(await resolveHow()).toEqual({ path: rollout, how: "held" });
   });
 
+  const addLauncher = () => {
+    const args = foreground[0]!.argv!.slice(1);
+    foreground.unshift({ pid: children.at(-1)!.pid, name: "node", argv: ["node", "/opt/codex/bin/codex.js", ...args] });
+  };
+  launchIt("checks the connected child even when the launcher appears last beside its Unix server (#4805)", async () => {
+    await besideOwnServer(socket, `unix://${socket}`, [rollout, lock(served)], [lock(served)]);
+    foreground[0]!.argv!.push("resume", served);
+    addLauncher();
+    foreground.reverse();
+    expect(await resolveHow()).toEqual({ path: rollout, how: "held" });
+  });
+
+  const ipv6 = process.platform === "linux" && fs.existsSync("/proc/net/if_inet6")
+    && /^0{31}1 /m.test(fs.readFileSync("/proc/net/if_inet6", "utf8"));
+  for (const transport of ["unix", "127.0.0.1", ...(ipv6 ? ["[::1]"] : [])]) {
+    const endpoint = () => transport === "unix" ? `unix://${socket}` : `ws://${transport}:0`;
+
+    launchIt(`reads an external ${transport} server's sole connected resume with only tool output on screen (#4805)`, async () => {
+      await besideOwnServer(socket, endpoint(), [rollout, lock(served)], [lock(served)], { externalResume: served });
+      screen = "• Ran pwd\n  └ /project\n\n› Ask Codex to do anything";
+      expect(await resolveHow()).toEqual({ path: rollout, how: "held" });
+    });
+
+    launchIt(`counts the external ${transport} TUI once alongside its Node launcher (#4805)`, async () => {
+      await besideOwnServer(socket, endpoint(), [rollout, lock(served)], [lock(served)], { externalResume: served });
+      addLauncher();
+      screen = "• Ran pwd\n  └ /project\n\n› Ask Codex to do anything";
+      expect(await resolveHow()).toEqual({ path: rollout, how: "held" });
+      foreground.reverse();
+      expect(await resolveHow()).toEqual({ path: rollout, how: "held" });
+    });
+
+    for (const second of [false, true]) launchIt(`ignores the old ${transport} reply after /new with ${second ? "another client" : "a Node launcher"} (#4805)`, async () => {
+      await besideOwnServer(socket, endpoint(), [rollout, lock(served), lock(other)], [lock(served), lock(other)], { externalResume: served, second });
+      if (!second) addLauncher();
+      screen = `› Say it again\n\n• ${shown}\n\n› Ask Codex to do anything`;
+      expect(await resolve()).toBeNull();
+    });
+
+    launchIt(`drops the external ${transport} resume if the TUI leaves the foreground during lookup (#4805)`, async () => {
+      await besideOwnServer(socket, endpoint(), [rollout, lock(served)], [lock(served)], { externalResume: served });
+      processReads = [foreground, [{ pid: 900000, argv: ["/bin/bash"] }]];
+      expect(await resolve()).toBeNull();
+    });
+
+    launchIt(`declines an external ${transport} resume when a different process owns the connection (#4805)`, async () => {
+      await besideOwnServer(socket, endpoint(), [rollout, lock(served)], [lock(served)], { externalResume: served });
+      foreground = [{ ...foreground[0]!, pid: children.at(-1)!.pid }];
+      expect(await resolve()).toBeNull();
+    });
+
+    launchIt(`declines a remote resume when another client shares the external ${transport} server (#4805)`, async () => {
+      await besideOwnServer(socket, endpoint(), [rollout, lock(served)], [lock(served)], { externalResume: served, second: true });
+      expect(await resolve()).toBeNull();
+      screen = `› Say it again\n\n• ${shown}\n\n› Ask Codex to do anything`;
+      expect(await resolve()).toBeNull();
+    });
+
+    launchIt(`drops the launch id when an external ${transport} server also holds a new thread (#4805)`, async () => {
+      await besideOwnServer(socket, endpoint(), [rollout, lock(served), lock(other)], [lock(served), lock(other)], { externalResume: served });
+      screen = `› Say it again\n\n• ${shown}\n\n› Ask Codex to do anything`;
+      expect(await resolve()).toBeNull();
+    });
+  }
+
   launchIt("reads a direct Codex pane's connected child app server", async () => {
     await besideOwnServer(socket, `unix://${socket}`, [rollout, lock(served)], [lock(served)], { child: true });
     expect(await resolve()).toBe(rollout);
@@ -1433,11 +1687,18 @@ describe("a Codex TUI on the app server its own launcher started (codex --remote
     finally { read.mockRestore(); }
   });
 
+  /** The PATH the wrapped `ss` is found on: a test environment without one fails here, at setup. */
+  const inheritedPath = (): string => {
+    const path = process.env.PATH;
+    if (!path) throw new Error("the ss wrappers need an inherited PATH to find ss on");
+    return path;
+  };
+
   launchIt("reads the server's peer from an ss that prints socket inodes as signed 32-bit numbers (iproute2 6.1)", async () => {
     await besideOwnServer(socket, `unix://${socket}`, [rollout, lock(served)], [lock(served)]);
     // what iproute2 6.1's ss prints once the kernel's socket inodes pass 2^31: each inode less 2^32
     const bin = mkdtempSync(join(root, "ss-"));
-    const path = process.env.PATH;
+    const path = inheritedPath();
     writeFileSync(join(bin, "ss"), `#!/bin/sh\n'${Bun.which("ss", { PATH: path })}' "$@" | awk '$1 == "u_str" { $(NF-2) -= 4294967296; $NF -= 4294967296 } { print }'\n`, { mode: 0o755 });
     process.env.PATH = `${bin}:${path}`;
     try { expect(await resolve()).toBe(rollout); }
@@ -1447,18 +1708,25 @@ describe("a Codex TUI on the app server its own launcher started (codex --remote
   /** Until the test ends, the `ss` first on the PATH runs the one before it through `awk`. */
   const ssThrough = (awk: string) => {
     const bin = mkdtempSync(join(root, "ss-"));
-    writeFileSync(join(bin, "ss"), `#!/bin/sh\n'${Bun.which("ss", { PATH: process.env.PATH })}' "$@" | awk '${awk}'\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "ss"), `#!/bin/sh\n'${Bun.which("ss", { PATH: inheritedPath() })}' "$@" | awk '${awk}'\n`, { mode: 0o755 });
     process.env.PATH = `${bin}:${process.env.PATH}`;
   };
   /** an `ss` that names no unix peer, as on a kernel built without CONFIG_UNIX_DIAG */
   const kernelWithoutUnixDiag = () => ssThrough(`$1 == "u_str" { $NF = 0 } { print }`);
-  /** A folder as Ovis writes one for a Codex launch (approvals/codex.ts launch), which outlives an Ovis restart. */
+  /** A folder as Ovis writes one for a Codex launch (approvals/codex-servers.ts launch), which outlives an Ovis restart. */
   const launchFolder = () => {
     const dir = join(root, "ovis-codex-a1b2c3");
     mkdirSync(dir, { mode: 0o700 });
     writeFileSync(join(dir, "launch"), "#!/bin/sh\n", { mode: 0o700 });
     return join(dir, "codex.sock");
   };
+
+  launchIt("requires a named peer for an external resume even inside a launch folder (#4805)", async () => {
+    socket = launchFolder();
+    await besideOwnServer(socket, `unix://${socket}`, [rollout, lock(served)], [lock(served)], { externalResume: served });
+    kernelWithoutUnixDiag();
+    expect(await resolve()).toBeNull();
+  });
 
   launchIt("reads the conversation of the server Ovis launched beside it on a kernel that names no unix peers (#5517)", async () => {
     socket = launchFolder();
@@ -1579,6 +1847,64 @@ const said = (type: "user_message" | "agent_message", message: string) => ({ typ
 
 const heldIt = (name: string, test: () => Promise<void>) => it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(name, test, 20_000);
 
+it.skipIf(process.platform === "win32")("checks a shared Mac daemon's other folders before showing a rendered answer", async () => {
+  foreground = [{ pid: 2147483647, argv: ["codex"] }];
+  const reply = (target: string) => `[Status](https://example.org/${target})\n\n- ${answer}\n- Verification finished.`;
+  ownThread([said("agent_message", reply("a"))]);
+  screen = `• Status\n\n  • ${answer}\n  • Verification finished.\n\n› Ask Codex to do anything`;
+  const other = elsewhereThread("01a16b22-7e1f-7072-8897-d5e46a0d5f90", [reply("b")]);
+  const original = Bun.spawn;
+  let active = [path];
+  const spawned = spyOn(Bun, "spawn").mockImplementation((...args) => {
+    if (Array.isArray(args[0]) && args[0][0] === "/usr/sbin/lsof") {
+      const listing = args[0].includes("-c") ? active.map((file, i) => {
+        const { dev, ino } = statSync(file, { bigint: true });
+        return `p123\nf${10 + i}\nD${dev}\ni${ino}\nn${file}\n`;
+      }).join("") : "";
+      return original(["/bin/sh", "-c", 'printf "%s" "$1"', "fixture", listing], { stdout: "pipe", stderr: "ignore" });
+    }
+    return Reflect.apply(original, Bun, args);
+  });
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  try {
+    expect(await resolveHow()).toEqual({ path, how: "inferred" });
+    active = [path, other];
+    expect(await resolve()).toBeNull();
+    active = [other];
+    expect(await resolve()).toBeNull();
+
+    active = [path, other];
+    const question = "Which part of the answer was still visible after the turn finished?";
+    const last = `The first paragraph scrolled away.\n\n### Remaining work\n\n${answer}`;
+    ownThread([
+      { type: "event_msg", payload: { type: "item_completed", turn_id: "one", item: { type: "UserMessage", content: [{ type: "text", text: question }] } } },
+      said("agent_message", last),
+      { type: "event_msg", payload: { type: "task_complete", turn_id: "one", last_agent_message: last } },
+    ]);
+    screen = `› ${question}\n\n  ### Remaining work\n\n  ${answer}\n\n  Worked for 17s • 10:46\n\n› Ask Codex to do anything\n  GPT-6.3-Astra medium · ~/project`;
+    expect(await resolve()).toBeNull(); // the other folder also holds the visible ending
+    active = [path];
+    expect(await resolveHow()).toEqual({ path, how: "inferred" });
+  } finally {
+    Object.defineProperty(process, "platform", { value: platform });
+    spawned.mockRestore();
+  }
+});
+
+heldIt("shows a rendered web label only while the open rollouts distinguish it, without binding the pane", async () => {
+  const other = elsewhereThread("01a16b22-7e1f-7072-8897-d5e46a0d5f90", ["Other work."]);
+  const child = await codexHolding(path, other);
+  foreground = [{ pid: child.pid, argv: [join(root, "codex")] }];
+  ownThread([said("agent_message", `[Status](https://example.org/a) ${answer}`)]);
+  screen = `• Status ${answer}\n\n› Ask Codex to do anything`;
+  expect(await resolveHow()).toEqual({ path, how: "inferred" });
+  appendFileSync(other, JSON.stringify(said("agent_message", `[Status](https://example.org/b) ${answer}`)) + "\n");
+  expect(await resolve()).toBeNull();
+  screen = "";
+  expect(await resolve()).toBeNull();
+});
+
 heldIt("does not bind an argv resume outside the folder when another loaded thread gave the visible answer", async () => {
   const launch = "01a16b22-7e1f-7072-8897-d5e46a0d5f90";
   const picked = "01a16b22-7e1f-7072-8897-d5e46a0d5f91";
@@ -1602,6 +1928,48 @@ heldIt("does not trust tool-only output on an argv resume when the loaded set ca
   foreground = [{ pid: 2147483523, argv: ["codex", "resume", thread] }];
   screen = "• Ran inspect\n  └ Tool output\n\n› Ask Codex to do anything";
   await loaded(older);
+  expect(await resolve()).toBeNull();
+});
+
+/** A subagent the pane's own conversation started: same folder, held loaded by the daemon beside it. */
+function subagentThread(id: string): string {
+  const rollout = join(home, "sessions", `rollout-${id}.jsonl`);
+  const source = { subagent: { thread_spawn: { parent_thread_id: thread, depth: 1 } } };
+  writeFileSync(rollout, `${JSON.stringify({ type: "session_meta", payload: { id, cwd: root, source, parent_thread_id: thread } })}\n`);
+  const db = new Database(join(home, "state_5.sqlite"));
+  db.query("INSERT INTO threads VALUES (?, ?, ?, 0, NULL, 2, 2, ?)").run(id, rollout, root, JSON.stringify(source));
+  db.close();
+  return rollout;
+}
+
+heldIt("keeps an argv resume (options before the id) while the conversation's own subagents stay loaded", async () => {
+  subagentThread("01a16b22-7e1f-7072-8897-d5e46a0d5f93");
+  subagentThread("01a16b22-7e1f-7072-8897-d5e46a0d5f94");
+  foreground = [{ pid: 2147483523, argv: ["codex", "resume", "-s", "danger-full-access", thread] }];
+  screen = "• Ran inspect\n  └ Tool output\n\n› Ask Codex to do anything";
+  await loaded(thread, "01a16b22-7e1f-7072-8897-d5e46a0d5f93", "01a16b22-7e1f-7072-8897-d5e46a0d5f94");
+  expect(await resolve()).toBe(path);
+});
+
+heldIt("still refuses an argv resume with tool-only output while another interactive thread is loaded", async () => {
+  elsewhereThread("01a16b22-7e1f-7072-8897-d5e46a0d5f95", []);
+  subagentThread("01a16b22-7e1f-7072-8897-d5e46a0d5f96");
+  foreground = [{ pid: 2147483523, argv: ["codex", "resume", "-s", "danger-full-access", thread] }];
+  screen = "• Ran inspect\n  └ Tool output\n\n› Ask Codex to do anything";
+  await loaded(thread, "01a16b22-7e1f-7072-8897-d5e46a0d5f95", "01a16b22-7e1f-7072-8897-d5e46a0d5f96");
+  expect(await resolve()).toBeNull();
+});
+
+heldIt("keeps a picker-resumed exec-origin thread as a loaded competitor", async () => {
+  const execId = "01a16b22-7e1f-7072-8897-d5e46a0d5f97";
+  const rollout = join(home, "sessions", `rollout-${execId}.jsonl`);
+  writeFileSync(rollout, `${JSON.stringify({ type: "session_meta", payload: { id: execId, cwd: root, source: "exec" } })}\n`);
+  const db = new Database(join(home, "state_5.sqlite"));
+  db.query("INSERT INTO threads VALUES (?, ?, ?, 0, NULL, 2, 2, 'exec')").run(execId, rollout, root);
+  db.close();
+  foreground = [{ pid: 2147483523, argv: ["codex", "resume", "-s", "danger-full-access", thread] }];
+  screen = "• Ran inspect\n  └ Tool output\n\n› Ask Codex to do anything";
+  await loaded(thread, execId);
   expect(await resolve()).toBeNull();
 });
 
@@ -2271,6 +2639,200 @@ const fixturePane = (id: string, cwd = root) => ({
   agent: "codex" as const, agent_status: "working" as const, cwd, focused: false, revision: 0,
 });
 
+async function displayFixture(peerQuestion = "What is six times seven?") {
+  const original = "What is six times seven?";
+  const otherId = "01a0c7a1-56d9-7e20-9f08-f7a2d973bc02";
+  const db = new Database(join(home, "state_5.sqlite"));
+  db.exec("DELETE FROM threads");
+  for (const id of [thread, otherId]) {
+    const question = id === thread ? original : peerQuestion;
+    const file = join(home, "sessions", `rollout-2026-12-14T00-00-00-${id}.jsonl`);
+    writeFileSync(file, [
+      { type: "session_meta", payload: { id, cwd: root, source: "cli" } },
+      said("user_message", question),
+      { type: "event_msg", payload: { type: "item_completed", turn_id: "a", item: { type: "UserMessage", content: [{ type: "input_text", text: question }] } } },
+      said("agent_message", "42"),
+      { type: "event_msg", payload: { type: "task_complete", turn_id: "a", last_agent_message: "42" } },
+    ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+    db.query("INSERT INTO threads VALUES (?, ?, ?, 0, NULL, 1, 1, 'cli')").run(id, file, root);
+    if (id === thread) path = fs.realpathSync(file);
+  }
+  db.close();
+  const { pid } = await runningCodex(true, { ...process.env, CODEX_HOME: home });
+  foreground = [{ pid, argv: [join(root, "codex"), "resume", thread] }];
+  screen = `>_ OpenAI Codex (v0.177.4)\n\n› ${original}\n\n• 42\n\n  Worked for <1s • 07:36\n\n› Ask Codex to do anything\n\n  gpt-5.4 default · /tmp/work`;
+  const pane = { ...fixturePane(root), agent_status: "idle" as const };
+  const hint = { pid, threadId: thread, time: Math.floor(Date.now() / 1000) };
+  return { pane, hint, otherId, peer: join(home, "sessions", `rollout-2026-12-14T00-00-00-${otherId}.jsonl`) };
+}
+
+heldIt("shows a corroborated recovery hint only in Chat and drops a page when the report changes during the read", async () => {
+  const { pane, hint } = await displayFixture();
+  const current = { ...pane, terminal_id: "t1" };
+  const snapshot = spyOn(herdr, "sessionSnapshot").mockResolvedValue({ ...labelledSnapshot(), panes: [current] });
+  const here = spyOn(runtime, "capabilities").mockReturnValue(runtime.HERDR_CORE);
+  const stream = watchCodexResume(root, current.terminal_id);
+  const token = "0".repeat(32);
+  const report = resumeReport({ ...hint, argv: ["/bin/codex", "resume", thread], cwd: root }, token)!;
+  const clear = resumeReport({ ...hint, clear: true }, token)!;
+  const unavailable = { message: "no_session_path" };
+  try {
+    await loaded(thread);
+    expect(await paneConversation(root, home)).toMatchObject({ source: "codex-transcript", screen: true });
+    stream.feed(report);
+    const answer = await paneConversation(root, home);
+    expect(answer).toMatchObject({ source: "codex-transcript", screen: true });
+    expect(answer.turns).toHaveLength(2);
+    expect(answer.history_id).toBe(pages.transcriptPage("codex-transcript", path, {}, home).history_id);
+    await expect(paneTranscript(root, home)).rejects.toMatchObject(unavailable);
+    expect(await codexOpenRollout(root, root, home)).toBeNull();
+    const read = pages.transcriptPage;
+    const page = spyOn(pages, "transcriptPage").mockImplementationOnce((...args) => {
+      const value = read(...args);
+      stream.feed(clear + report);
+      return value;
+    });
+    try {
+      await expect(paneConversation(root, home)).rejects.toMatchObject(unavailable);
+      expect(page).toHaveBeenCalledTimes(1);
+    } finally { page.mockRestore(); }
+    here.mockReturnValue(runtime.HERDR);
+    expect(await paneConversation(root, home)).toMatchObject({ source: "codex-transcript", screen: true });
+    here.mockReturnValue(runtime.HERDR_CORE);
+    stream.feed(clear);
+    await expect(paneConversation(root, home)).rejects.toMatchObject(unavailable);
+    stream.reset();
+    await expect(paneConversation(root, home)).rejects.toMatchObject(unavailable);
+    const replacement = await runningCodex(false, { ...process.env, CODEX_HOME: home });
+    foreground = [{ pid: replacement.pid, argv: ["codex", "--yolo"] }];
+    expect((await paneConversation(root, home)).turns).toHaveLength(2);
+    stream.reset();
+    expect((await paneConversation(root, home)).turns).toHaveLength(2);
+  } finally {
+    stream.close();
+    here.mockRestore();
+    snapshot.mockRestore();
+  }
+});
+
+heldIt("uses a Codex resume hint only for display when one of two identical saved exchanges is loaded", async () => {
+  const { pane, hint, otherId } = await displayFixture();
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+  await loaded(thread);
+  expect(await resolve()).toBeNull();
+  expect(await codexDisplayRollout(pane, hint, home)).toEqual({ path, home, birth: processStart.processStartIdentity(hint.pid)!, pid: hint.pid });
+  expect(await resolve()).toBeNull();
+  expect(await codexOpenRollout(root, root, home)).toBeNull();
+  expect(await codexDisplayRollout(pane, { ...hint, threadId: otherId }, home)).toBeNull();
+  await loaded(otherId);
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+});
+
+heldIt("identifies a unique completed exchange across panes without a report, including late and non-reporting launches", async () => {
+  const { pane, hint, otherId, peer } = await displayFixture("What is seven multiplied by six?");
+  await loaded(thread, otherId);
+  expect(await codexDisplayRollout(pane, hint, home)).toMatchObject({ path, pid: hint.pid });
+  expect(await codexDisplayRollout(pane, { ...hint, threadId: otherId }, home)).toBeNull();
+  for (const args of [[], ["--yolo"], ["-s", "workspace-write"], ["resume", otherId],
+    ["Explain this repository"], ["resume", otherId, "review"], ["--", "exec"], ["-C", "review", "Explain this repository"]]) {
+    foreground = [{ pid: hint.pid, argv: ["codex", ...args] }];
+    expect(await codexDisplayRollout(pane, null, home), args.join(" ")).toMatchObject({ path, pid: hint.pid });
+  }
+  screen = screen.replace("What is six times seven?", "What is seven multiplied by six?");
+  expect(await codexDisplayRollout(pane, null, home)).toMatchObject({ path: fs.realpathSync(peer) });
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+});
+
+heldIt("keeps an identical loaded peer ambiguous even with a resume ID, and checks the live rows", async () => {
+  const { pane, hint, otherId } = await displayFixture();
+  await loaded(thread);
+  const read = spyOn(herdr, "paneRead").mockImplementation(async ({ source }) =>
+    ({ source, text: source === "detection" ? screen : "", truncated: false }) as Awaited<ReturnType<typeof herdr.paneRead>>);
+  try {
+    expect(await codexDisplayRollout(pane, null, home)).toMatchObject({ path });
+    const short = { ...pane, scroll: { viewport_rows: 4, max_offset_from_bottom: 20, offset_from_bottom: 0 } };
+    expect(await codexDisplayRollout(short, null, home)).toBeNull();
+  } finally { read.mockRestore(); }
+  await loaded(otherId);
+  expect(await codexDisplayRollout(pane, null, home)).toBeNull();
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+});
+
+heldIt("checks unfinished peers for a conflicting or missing prompt before showing a completed turn", async () => {
+  const { pane, hint, otherId, peer } = await displayFixture("Other question");
+  await loaded(thread, otherId);
+  const start = JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "b" } }) + "\n";
+  const ask = (text: string) => JSON.stringify({ type: "event_msg", payload: { type: "item_completed", turn_id: "b", item: { type: "UserMessage", content: [{ type: "input_text", text }] } } }) + "\n";
+  appendFileSync(peer, start);
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+  const size = statSync(peer).size;
+  appendFileSync(peer, ask("Unrelated work"));
+  expect(await codexDisplayRollout(pane, null, home)).toMatchObject({ path });
+  truncateSync(peer, size);
+  appendFileSync(peer, ask("What is six times seven?"));
+  expect(await codexDisplayRollout(pane, null, home)).toBeNull();
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+});
+
+heldIt("rejects a Codex resume hint from another process, generation, store or backend", async () => {
+  const { pane, hint } = await displayFixture();
+  await loaded(thread);
+  expect(await codexDisplayRollout(pane, { ...hint, pid: hint.pid + 1 }, home)).toBeNull();
+  expect(await codexDisplayRollout(pane, { ...hint, time: hint.time - 60 }, home)).toBeNull();
+  expect(await codexDisplayRollout(pane, hint, join(root, "another"))).toBeNull();
+  expect(await codexDisplayProcess(pane, home)).toMatchObject({ pid: hint.pid, home });
+  expect(await codexDisplayProcess({ ...pane, agent: "claude" }, home)).toBeNull();
+  for (const args of [["-s", "workspace-write", "exec", "hello"], ["--yolo", "review"], ["-C", "resume", "app-server"],
+    ["--model=custom", "e", "hello"], ["--unknown", "exec"], ["mcp-server"]]) {
+    foreground = [{ pid: hint.pid, argv: ["codex", ...args] }];
+    expect(await codexDisplayProcess(pane, home), args.join(" ")).toBeNull();
+  }
+  foreground = [{ pid: hint.pid, argv: ["codex", "--remote", "unix:///tmp/elsewhere"] }];
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+});
+
+heldIt("matches an active Codex prompt to its open turn, withholding drafts and ambiguous questions", async () => {
+  const { pane, hint, peer, otherId } = await displayFixture("An unrelated question");
+  await loaded(thread, otherId);
+  const busy = { ...pane, agent_status: "working" as const };
+  const question = "Check the deployment notes for this workspace";
+  const append = (file: string) => appendFileSync(file, [
+    { type: "event_msg", payload: { type: "task_started", turn_id: "b" } },
+    { type: "event_msg", payload: { type: "item_completed", turn_id: "b", item: { type: "UserMessage", content: [{ type: "input_text", text: question }] } } },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  screen = `› ${question}\n\n• Working (1s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  gpt-5.4 default · /tmp/work`;
+  expect(await codexDisplayRollout(busy, null, home)).toBeNull();
+  append(path);
+  expect(await codexDisplayRollout(busy, null, home)).toMatchObject({ path });
+  const end = statSync(path).size;
+  appendFileSync(path, JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: "b", last_agent_message: "done" } })
+    + "\n" + JSON.stringify(said("user_message", "new question")) + "\n");
+  expect(await codexDisplayRollout(busy, null, home)).toBeNull();
+  truncateSync(path, end);
+  const active = screen;
+  screen = active.replace("Ask Codex to do anything", "unsent draft");
+  expect(await codexDisplayRollout(busy, hint, home)).toBeNull();
+  screen = active;
+  append(peer);
+  expect(await codexDisplayRollout(busy, hint, home)).toBeNull();
+});
+
+heldIt("refuses an idle Codex resume hint without the exact completed exchange on the live screen", async () => {
+  const { pane, hint } = await displayFixture();
+  await loaded(thread);
+  const full = screen;
+  for (const changed of ["", full.replace("42", "43"), full.replace("six", "seven"), full.replace("› Ask Codex to do anything", "› a draft"),
+    full + "\n  Side from main thread · ^/ to switch", full + "    │ Other column"]) {
+    screen = changed;
+    expect(await codexDisplayRollout(pane, hint, home), changed).toBeNull();
+  }
+  screen = full;
+  appendFileSync(path, JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "b" } }) + "\n");
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+  appendFileSync(path, JSON.stringify({ type: "event_msg", payload: { type: "turn_aborted", turn_id: "b" } }) + "\n");
+  expect(await codexDisplayRollout(pane, hint, home)).toBeNull();
+});
+
 shortIt("ignores a same-directory peer that uses another Codex home", async () => {
   await shortSession();
   const otherHome = join(root, "other-codex-home");
@@ -2584,6 +3146,40 @@ shortIt("leaves out a thread another pane shows a long answer of below its first
   const panes = [fixturePane(root), fixturePane("peer")];
   expect(await transcriptPath(root, root, home, panes)).toBe(path);
   expect(await transcriptPath(root, root, home, panes)).toBe(path);
+});
+
+// Read without its tip, a peer's linked reply claims this folder's thread for that pane; not while a loaded conversation of
+// another folder, which the peer may show, ends on that reply quoting the tip
+for (const quoted of [false, true]) shortIt(`${quoted ? "claims no thread" : "claims the thread"} for another pane from a linked reply above a Codex tip${quoted ? " that a loaded conversation quotes" : ""} (#5564)`, async () => {
+  await shortSession();
+  // both threads made after this Codex started, in a second before the claim: a binding made then is not older than either
+  const created = processStartedAt(foreground[0]!.pid)! + 50;
+  const db = new Database(join(home, "state_5.sqlite"));
+  db.query("UPDATE threads SET created_at = ?, created_at_ms = ? WHERE id = ?").run(Math.floor(created / 1000), created, thread);
+  db.close();
+  const reply = "The local server is ready. [http://127.0.0.1:4317](http://127.0.0.1:4317) is the address.\n\nUse a development account to sign in.";
+  const theirs = join(home, "sessions", `rollout-${peerThread}.jsonl`);
+  writeFileSync(theirs, [
+    { type: "session_meta", payload: { id: peerThread, cwd: root } },
+    { type: "event_msg", payload: { type: "user_message", message: peerPrompt } },
+    { type: "event_msg", payload: { type: "item_completed", turn_id: "turn-0", item: { type: "UserMessage", content: [{ type: "input_text", text: peerPrompt }] } } },
+    { type: "event_msg", payload: { type: "agent_message", message: reply } },
+    { type: "event_msg", payload: { type: "task_complete", turn_id: "turn-0", last_agent_message: reply } },
+  ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  addShortThread(peerThread, theirs, created, peerPrompt);
+  await Bun.sleep(Math.max(0, (Math.floor(created / 1000) + 1) * 1000 + 20 - Date.now()));
+  peerScreens.set("peer", [`› ${peerPrompt}`, "", "• The local server is ready. http://127.0.0.1:4317 (http://127.0.0.1:4317) is the address.", "",
+    "  Use a development account to sign in.", "  └ Tip: Use /fork to branch the current chat into a new one.", "", "  Worked for 12s • 7:05 PM", "",
+    "› Ask Codex to do anything", "", "  GPT-6-Luna low · /tmp/proj", "  ← for agents · ? for shortcuts"].join("\n"));
+  const quoting = "01a16b22-7e1f-7072-8897-d5e46a0d5f9b";
+  elsewhereThread(quoting, [
+    { type: "event_msg", payload: { type: "user_message", message: peerPrompt } },
+    { type: "event_msg", payload: { type: "agent_message", message: quoted ? `${reply}\n└ Tip: Use /fork to branch the current chat into a new one.` : "Another answer entirely." } },
+  ]);
+  await loaded(quoting);
+  await transcriptPath(root, root, home, [fixturePane(root), fixturePane("peer")]);
+  if (quoted) expect(await codexOpenRollout("peer", root, home)).not.toBe(theirs);
+  else expect(await codexOpenRollout("peer", root, home)).toBe(theirs);
 });
 
 shortIt("does not keep a screen claim from a tmux peer with no attachment proof", async () => {
@@ -3221,6 +3817,23 @@ describe("a Codex pane whose last answer the screen never shows whole binds only
   const fresh = (pid: number) => [{ pid, argv: ["/usr/bin/codex"] }];
   const resumedOnB = (pid: number) => [{ pid, argv: ["/usr/bin/codex", "resume", threadB] }];
 
+  heldIt("leaves two resumed conversations with the same question and answer unbound until the screen distinguishes them (#5710)", async () => {
+    const question = "What is six times seven?";
+    const turns = [[question, "42"]] as const;
+    finishedRollout(path, thread, turns);
+    conversationB(turns);
+    await loaded(thread, threadB);
+    foreground = resumedOnB(2147483500);
+    screen = [...header("0.177.4"), ...finishedTurn(question, ["• 42"]), ...idle].join("\n");
+    expect(await resolve()).toBeNull();
+    expect(await codexOpenRollout(root, root, home)).toBeNull();
+
+    // The picker switched to A without changing the command line that launched B.
+    finishedRollout(path, thread, [...turns, ["Explain your work", longAnswer]]);
+    screen = [...header("0.177.4"), ...finishedTurn("Explain your work", wrapped("• ", longAnswer)), ...idle].join("\n");
+    expect(await resolve()).toBe(path);
+  });
+
   const quotePrompt = `Another agent proposed this, answer yes or no: ${longAnswer}`;
   const quoteScreen = () => [...header(), ...finishedTurn(quotePrompt, ["• Yes."]), ...idle].join("\n");
   function quotedInPrompt(): string {
@@ -3331,6 +3944,229 @@ describe("a Codex pane whose last answer the screen never shows whole binds only
     { type: "event_msg", payload: { type: "agent_message", message: reply } },
     { type: "event_msg", payload: { type: "task_complete", turn_id: "turn-0", last_agent_message: reply } },
   ];
+
+  const voiceTip = "└ Tip: When voice is available, use /voice to start or stop a voice conversation.";
+  const tipPrompt = "Start the local development server.";
+  const linkedReply = "The local server is ready. [http://127.0.0.1:4317](http://127.0.0.1:4317) is the address.\n\nUse a development account to sign in.";
+  const tippedScreen = () => [...finishedTurn(tipPrompt, [
+    "• The local server is ready. http://127.0.0.1:4317 (http://127.0.0.1:4317) is the address.", "", "  Use a development account to sign in.", `  ${voiceTip}`,
+  ]), ...idle].join("\n");
+
+  heldIt("weighs a picked conversation that quotes the voice tip before caching a folder match (#5564)", async () => {
+    finishedRollout(path, thread, [[tipPrompt, linkedReply]]);
+    elsewhereThread(other, finishedRecords(tipPrompt, `${linkedReply}\n${voiceTip}`));
+    foreground = picker;
+    screen = tippedScreen();
+    await loaded(other);
+    await expect(paneTranscript(root, home, labelledSnapshot())).rejects.toMatchObject({ message: "no_session_path" });
+    expect(await codexOpenRollout(root, root, home)).toBeNull();
+  });
+
+  heldIt("keeps a unique linked reply above the voice tip with a different loaded peer (#5564)", async () => {
+    finishedRollout(path, thread, [[tipPrompt, linkedReply]]);
+    elsewhereThread(other, finishedRecords("What changed?", "The report is ready."));
+    foreground = picker;
+    screen = tippedScreen();
+    await loaded(thread, other);
+    expect(await resolve()).toBe(path);
+    screen = screen.replace("? for shortcuts", "? for shortcu");
+    expect(await resolve()).toBe(path);
+  });
+
+  const clippedTail = "The ridge survey followed the old trail across the northern slopes, where the team counted eleven cairns.";
+  const clippedTip = () => [`  ${clippedTail}`, `  ${voiceTip}`, "", footer, ...idle].join("\n");
+
+  heldIt("keeps a unique picked reply above the voice tip in a different folder (#5564)", async () => {
+    finishedRollout(path, thread, [["Unrelated", "No."]]);
+    const picked = elsewhereThread(other, finishedRecords(tipPrompt, clippedTail));
+    foreground = picker;
+    screen = [...finishedTurn(tipPrompt, [`• ${clippedTail}`, `  ${voiceTip}`]), ...idle].join("\n");
+    await loaded(other);
+    expect(await resolve()).toBe(picked);
+    expect(await codexOpenRollout(root, root, home)).toBeNull();
+  });
+
+  for (const quoted of [false, true]) heldIt(`keeps a hook-shaped paragraph in a picked reply above a ${quoted ? "quoted" : "native"} voice tip (#5564)`, async () => {
+    const prompt = "Quote the survey notes and any status messages in full.";
+    const first = "The ridge survey followed the old trail";
+    const last = "across the northern slopes, where the team counted eleven cairns.";
+    const hook = "↳ Hook · Stop completed";
+    finishedRollout(path, thread, [[prompt, `${first}\n\n${last}`]]);
+    const picked = `${first}\n\n${hook}\nextra\n\n${last}`;
+    elsewhereThread(other, finishedRecords(prompt, quoted ? `${picked}\n${voiceTip}` : picked));
+    foreground = picker;
+    screen = [...finishedTurn(prompt, [`• ${first}`, "", `  ${hook}`, "  extra", "", `  ${last}`, `  ${voiceTip}`]), ...idle].join("\n");
+    await loaded(other);
+    await expect(paneTranscript(root, home, labelledSnapshot())).rejects.toMatchObject({ message: "no_session_path" });
+  });
+
+  // The case left open on #5648: the picked reply quotes a hook line, and a third thread loaded in another folder asked the
+  // same prompt. The launch folder's conversation ended on that reply without the quoted paragraph; a hook row in the reply
+  // above the tip keeps the reading without the tip from running.
+  for (const quoted of [false, true]) heldIt(`never opens the launch folder's conversation for a picked reply quoting a hook line above a ${quoted ? "quoted" : "native"} tip, a third loaded thread asking the same (#5564)`, async () => {
+    const prompt = "Quote the survey notes and any status messages in full.";
+    const first = "The ridge survey followed the old trail";
+    const last = "across the northern slopes, where the team counted eleven cairns.";
+    const hook = "↳ Hook · Stop completed";
+    finishedRollout(path, thread, [[prompt, `${first}\n\n${last}`]]);
+    const picked = `${first}\n\n${hook}\nextra\n\n${last}`;
+    elsewhereThread(other, finishedRecords(prompt, quoted ? `${picked}\n${voiceTip}` : picked));
+    const third = "01a16b22-7e1f-7072-8897-d5e46a0d5f9a";
+    elsewhereThread(third, finishedRecords(prompt, "The notes hold no status messages at all."));
+    foreground = picker;
+    screen = [...finishedTurn(prompt, [`• ${first}`, "", `  ${hook}`, "  extra", "", `  ${last}`, `  ${voiceTip}`]), ...idle].join("\n");
+    await loaded(other, third);
+    expect(await resolve()).toBeNull();
+    await expect(paneTranscript(root, home, labelledSnapshot())).rejects.toMatchObject({ message: "no_session_path" });
+  });
+
+  // A quoted hook row that cuts the reply where the launch folder's conversation ended is read as on origin/main, which
+  // needs no tip for it: with a tip under the reply, the pane binds what it binds without one (on another pane, so no
+  // binding of the first carries over)
+  const hookCuts = {
+    "a quoted hook paragraph": { asked: "Quote the survey notes and any status messages in full.", launch: "The ridge survey followed the old trail across the northern slopes, where the team counted eleven cairns.",
+      picked: "The ridge survey followed the old trail across the northern slopes, where the team counted eleven cairns.\n\n↳ Hook · Stop completed\nextra\n\nThe notes end with the weather at the summit.",
+      rows: ["• The ridge survey followed the old trail across the northern slopes, where the team counted eleven cairns.", "", "  ↳ Hook · Stop completed", "  extra", "", "  The notes end with the weather at the summit."], below: [] as string[] },
+    "a quoted hook row right above the tip, a Stop hook below": { asked: tipPrompt, launch: clippedTail, picked: `${clippedTail}\n\n↳ Hook · Stop completed`,
+      rows: [`• ${clippedTail}`, "", "  ↳ Hook · Stop completed"], below: ["", "  ↳ Hook · Stop completed", "  ran the project's stop-check"] },
+  };
+  for (const [cut, { asked, launch, picked, rows, below }] of Object.entries(hookCuts)) heldIt(`reads a reply cut at ${cut} the same with a tip under it as without (#5564)`, async () => {
+    finishedRollout(path, thread, [[asked, launch]]);
+    elsewhereThread(other, finishedRecords(asked, picked));
+    const third = "01a16b22-7e1f-7072-8897-d5e46a0d5f9a";
+    elsewhereThread(third, finishedRecords(asked, "The notes hold no status messages at all."));
+    foreground = picker;
+    await loaded(other, third);
+    const twin = { pane_id: "twin", workspace_id: root, tab_id: root, terminal_id: "twin", agent: "codex", agent_status: "working", cwd: root, focused: false, revision: 0 } as const;
+    peerScreens.set("twin", [...finishedTurn(asked, [...rows, ...below]), ...idle].join("\n"));
+    const without = (await codexTranscriptPath("twin", root, home, [twin]))?.path ?? null;
+    screen = [...finishedTurn(asked, [...rows, `  ${voiceTip}`, ...below]), ...idle].join("\n");
+    expect(await resolve()).toBe(without);
+  });
+
+  // The stripped view drops a hook row with the rows under it, so a quoted hook row right above the tip hides the tip there
+  heldIt("weighs the loaded conversations when a quoted hook row sits right above a tip (#5564)", async () => {
+    const hook = "↳ Hook · Stop completed";
+    finishedRollout(path, thread, [[tipPrompt, `${clippedTail}\n${hook}`]]);
+    elsewhereThread(other, finishedRecords(tipPrompt, `${clippedTail}\n${hook}\n${voiceTip}`));
+    foreground = picker;
+    screen = [...finishedTurn(tipPrompt, [`• ${clippedTail}`, `  ${hook}`, `  ${voiceTip}`]), ...idle].join("\n");
+    await loaded(other);
+    expect(await resolve()).toBeNull();
+    expect(await codexOpenRollout(root, root, home)).toBeNull();
+  });
+
+  // Read without its hook rows, the short reply is the launch folder's; read with them, the loaded conversation's
+  // Codex draws no fence lines, and a real Stop hook's message under the tip leaves the reply as kept no longer the quoting one's
+  for (const variant of ["plain", "fenced", "Stop hook below a native tip", "Stop hook below a quoted tip"] as const) heldIt(`refuses a short reply read without its hook rows while a loaded conversation ended on it with them, above a tip (${variant}) (#5564)`, async () => {
+    const hook = "↳ Hook · Stop completed";
+    const asked = "Print BEGIN, this status, and END:";
+    finishedRollout(path, thread, [[asked, "BEGIN\n\nEND"]]);
+    const quoted = variant === "fenced" ? `BEGIN\n\n\`\`\`text\n${hook}\n\`\`\`\n\nEND` : `BEGIN\n\n${hook}\n\nEND`;
+    elsewhereThread(other, finishedRecords(`${asked}\n${hook}`, variant === "Stop hook below a quoted tip" ? `${quoted}\n${voiceTip}` : quoted));
+    foreground = picker;
+    const stop = variant.startsWith("Stop hook") ? ["", `  ${hook}`, "  ran the project's stop-check"] : [];
+    screen = [`› ${asked}`, `  ${hook}`, "", "• BEGIN", "", `  ${hook}`, "", "  END", `  ${voiceTip}`, ...stop, "", footer, ...idle].join("\n");
+    await loaded(other);
+    expect(await resolve()).toBeNull();
+    expect(await codexOpenRollout(root, root, home)).toBeNull();
+  });
+
+  // After the quoted hook row the prompt may copy more rows shaped like Codex's own: a turn footer, a tip, a prompt mark,
+  // an interruption notice. None may end the prompt early, with or without a real Stop hook's message below the tip.
+  const copiedRows = { none: null, footer: "Worked for 4s • 7:02 PM", tip: "└ Tip: Use /fork to branch the current chat into a new one.",
+    "prompt mark": "› Print the command for this hook:", interruption: "■ Conversation interrupted - tell the model what to do differently." } as const;
+  for (const [copied, row] of Object.entries(copiedRows)) for (const stop of [false, true]) heldIt(`refuses a reply read without a hook row quoted in its prompt while a loaded conversation gave it in other Markdown, above a tip (copied ${copied}${stop ? ", Stop hook below" : ""}) (#5564)`, async () => {
+    const hook = "↳ Hook · Stop completed";
+    const asked = "Print the command for this hook:";
+    finishedRollout(path, thread, [[asked, "Run this:\n\nbun run check"]]);
+    elsewhereThread(other, finishedRecords(row === null ? `${asked}\n${hook}` : `${asked}\n${hook}\n\n${row}`, "**Run this:**\n\n```bash\nbun run check\n```"));
+    foreground = picker;
+    const stopped = stop ? ["", `  ${hook}`, "  ran the project's stop-check"] : [];
+    screen = [`› ${asked}`, `  ${hook}`, ...(row === null ? [] : ["", `  ${row}`]), "", "• Run this:", "", "  bun run check", `  ${voiceTip}`, ...stopped, "", footer, ...idle].join("\n");
+    await loaded(other);
+    expect(await resolve()).toBeNull();
+    expect(await codexOpenRollout(root, root, home)).toBeNull();
+  });
+
+  // A footer row copied into the reply: origin/main's reading binds the conversation that gave the whole reply
+  heldIt("binds the conversation whose reply copies a turn footer above a tip, as origin/main does (#5564)", async () => {
+    const copied = "Worked for 4s • 7:02 PM";
+    finishedRollout(path, thread, [[tipPrompt, clippedTail]]);
+    const picked = elsewhereThread(other, finishedRecords(tipPrompt, `The survey log reads:\n\n${copied}\n\n${clippedTail}`));
+    foreground = picker;
+    screen = [...finishedTurn(tipPrompt, ["• The survey log reads:", "", `  ${copied}`, "", `  ${clippedTail}`, `  ${voiceTip}`]), ...idle].join("\n");
+    await loaded(other);
+    expect(await resolve()).toBe(picked);
+  });
+
+  // The tip-less reading runs only for a tip right above the turn footer; with a Stop hook's message between, none runs
+  heldIt("leaves a short reply above a tip with a Stop hook's message below it unbound, as origin/main does (#5564)", async () => {
+    const asked = "Print BEGIN and END:";
+    finishedRollout(path, thread, [[asked, "BEGIN\n\nEND"]]);
+    elsewhereThread(other, finishedRecords("What changed?", "The report is ready."));
+    foreground = picker;
+    screen = [`› ${asked}`, "", "• BEGIN", "", "  END", `  ${voiceTip}`, "", "  ↳ Hook · Stop completed", "  ran the project's stop-check", "", footer, ...idle].join("\n");
+    await loaded(thread, other);
+    expect(await resolve()).toBeNull();
+  });
+
+  // Codex 0.177.4 rotates its tips; two seen live under a finished answer, as its binary holds them (the key as drawn)
+  const rotatingTips = ["└ Tip: Use /fork to branch the current chat into a new one.", "└ Tip: Press ^r to search previously entered prompts."];
+  for (const tip of rotatingTips) heldIt(`keeps a unique linked reply above another Codex tip with a different loaded peer: ${tip} (#5564)`, async () => {
+    finishedRollout(path, thread, [[tipPrompt, linkedReply]]);
+    elsewhereThread(other, finishedRecords("What changed?", "The report is ready."));
+    foreground = picker;
+    screen = tippedScreen().replace(voiceTip, tip);
+    await loaded(thread, other);
+    expect(await resolve()).toBe(path);
+  });
+
+  heldIt("keeps a unique linked reply above a Codex tip that wraps (#5564)", async () => {
+    finishedRollout(path, thread, [[tipPrompt, linkedReply]]);
+    elsewhereThread(other, finishedRecords("What changed?", "The report is ready."));
+    foreground = picker;
+    screen = tippedScreen().replace(voiceTip, "└ Tip: Run codex mcp add openaiDeveloperDocs --url https://developers.openai.com/mcp to enable the\n    OpenAI documentation MCP in Codex.");
+    await loaded(thread, other);
+    expect(await resolve()).toBe(path);
+  });
+
+  heldIt("weighs a picked conversation that quotes another Codex tip before caching a folder match (#5564)", async () => {
+    finishedRollout(path, thread, [[tipPrompt, linkedReply]]);
+    elsewhereThread(other, finishedRecords(tipPrompt, `${linkedReply}\n${rotatingTips[0]}`));
+    foreground = picker;
+    screen = tippedScreen().replace(voiceTip, rotatingTips[0]!);
+    await loaded(other);
+    await expect(paneTranscript(root, home, labelledSnapshot())).rejects.toMatchObject({ message: "no_session_path" });
+    expect(await codexOpenRollout(root, root, home)).toBeNull();
+  });
+
+  heldIt("refuses a visible suffix that also ends a clipped reply quoting the voice tip (#5564)", async () => {
+    finishedRollout(path, thread, [[tipPrompt, clippedTail]]);
+    conversationB([[tipPrompt, `The survey started at dawn. ${clippedTail}\n${voiceTip}`]]);
+    foreground = picker;
+    screen = clippedTip();
+    await loaded(threadB);
+    await expect(paneTranscript(root, home, labelledSnapshot())).rejects.toMatchObject({ message: "no_session_path" });
+  });
+
+  heldIt("keeps a unique clipped reply when an unrelated prompt quotes the voice tip (#5564)", async () => {
+    finishedRollout(path, thread, [[tipPrompt, `The survey started at dawn. ${clippedTail}`]]);
+    conversationB([[voiceTip, "Use the keyboard shortcut."]]);
+    foreground = picker;
+    screen = clippedTip();
+    await loaded(thread);
+    expect(await resolve()).toBe(path);
+  });
+
+  heldIt("keeps a unique clipped reply above another Codex tip (#5564)", async () => {
+    finishedRollout(path, thread, [[tipPrompt, `The survey started at dawn. ${clippedTail}`]]);
+    conversationB([["What changed?", "The report is ready."]]);
+    foreground = picker;
+    screen = clippedTip().replace(voiceTip, rotatingTips[1]!);
+    await loaded(thread);
+    expect(await resolve()).toBe(path);
+  });
 
   it("binds an answer that ends in a fenced block under its bullet, whose fence line Codex does not draw", async () => {
     finishedRollout(path, thread, [[fencedPrompt, fenced]]);

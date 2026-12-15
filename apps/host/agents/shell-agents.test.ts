@@ -110,7 +110,7 @@ it("finds what runs under a pane's shell in the process table", () => {
   expect(descendantArgv(table, 4242)).toEqual([]);
   expect(parseProcessTable("not json")).toEqual([]);
   // the process's start, as the table script reads it (ms since 1970), comes along when present
-  expect(parseProcessTable(JSON.stringify({ ProcessId: 2, ParentProcessId: 1, ExecutablePath: null, CommandLine: "x", Started: 1790886000123 }))).toEqual([{ pid: 2, parent: 1, path: null, commandLine: "x", started: 1790886000123 }]);
+  expect(parseProcessTable(JSON.stringify({ ProcessId: 2, ParentProcessId: 1, ExecutablePath: null, CommandLine: "x", Started: 1790886000123 }))).toEqual([{ pid: 2, parent: 1, path: null, commandLine: "x", started: 1790886000123, startedFromCim: true }]);
   expect(windowsArgv('"C:\\a b\\x.exe" one "two three"')).toEqual(["C:\\a b\\x.exe", "one", "two three"]);
 });
 
@@ -606,6 +606,26 @@ it("service miss resolves the same executable for offer and start", async () => 
   }
   expect(sent).toEqual([`${shellCommandLine("posix", f.gjc, ["it's"])}\r`]);
   expect(runs()).toBe(1);
+});
+
+it("recognizes Gemini CLI launched as a Node process before herdr labels the pane", async () => {
+  const { serviceBin, servicePath } = fixture();
+  const executable = join(serviceBin, "gemini");
+  writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const locator = new ShellAgentLocator({ platform: "linux", servicePath, probe: null });
+  const sent: string[] = [];
+  const rpc = spyOn(client, "herdrRpc").mockImplementation((async (method: string, params: { text?: string }) => {
+    if (method === "pane.send_text") { sent.push(params.text ?? ""); return {}; }
+    if (method === "pane.process_info") return { process_info: { shell_pid: 7, foreground_processes: [{ pid: 4242, argv: ["node", executable] }] } };
+    throw new Error(`unexpected ${method}`);
+  }) as typeof client.herdrRpc);
+  try {
+    expect(await startShellAgent("gemini", "w1-1", [], { locator, timeoutMs: 1000 })).toBe(4242);
+    expect(sent).toEqual([`${shellCommandLine("posix", executable, [])}\r`]);
+  } finally {
+    rpc.mockRestore();
+    await locator.stop();
+  }
 });
 
 it("types Command Code only if herdr's own idle shell is still in front after executable lookup", async () => {

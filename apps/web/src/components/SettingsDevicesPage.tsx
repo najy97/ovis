@@ -5,14 +5,12 @@ import { pcRemovalReason, pcRouteText, pcWordText } from "./relayPcState.tsx";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Download, EyeOff, Pencil, Plug, Plus, RefreshCw, Trash2, Unplug } from "lucide-react";
 
-import "./SettingsEnvironments.css";
-
 import type { AddPcPreset } from "../lib/actions.ts";
 import { useInstallPrompt } from "../lib/install.ts";
 import { changePc, inNativeApp } from "../lib/nativeApp.ts";
 import { demoBuild } from "../lib/demo.ts";
 import { loadSavedPcs } from "../lib/relay/savedPcs.ts";
-import { inRelayShell, useRelay, type RelayState } from "../lib/useRelay.ts";
+import { failureText, inRelayShell, useRelay, type RelayState } from "../lib/useRelay.ts";
 import { serverIdOfPath, shellMode } from "../lib/shellMode.ts";
 import { useSettings } from "../lib/settings.ts";
 import { useT, type Translate } from "../lib/i18n.ts";
@@ -29,7 +27,7 @@ import { DevicesPanel } from "./DevicesPanel.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { createDeviceListStore, RelayOrbitMap, useOrbitSelection } from "./RelayOrbitMap.tsx";
 import { SignOutRow } from "./SignOutRow.tsx";
-import { failureText, openOwnOffer, RelayDirectRow, statusText } from "./RelayPanel.tsx";
+import { openOwnOffer, RelayDirectRow, statusText } from "./RelayPanel.tsx";
 import { AccountSection, type AccountState } from "./AccountSection.tsx";
 import { AccountHead, HostedAccountGroup } from "./AccountHead.tsx";
 import { useAccountRowHint } from "../lib/account/accountRowHint.ts";
@@ -46,7 +44,7 @@ import { usePressMenu } from "../lib/usePressMenu.ts";
 import { AccountPcError, pcAccountStatus, type PcAccountStatus } from "../lib/account/join.ts";
 import { accountServiceHere } from "../lib/account/ownWindow.ts";
 import { sshAddListed } from "../lib/account/sshAdd.ts";
-import { apiFetch } from "../lib/api-request-id.ts";
+import { apiFetch } from "../lib/host.ts";
 import type { MyPc } from "../lib/account/myPcs.ts";
 import { closedBySignIn, ConnectPhoneDialog, relayOffered, relayPending } from "./ConnectPhoneDialog.tsx";
 import { ACCOUNT_QR_WATCH_EVENT, accountQrNoticeWaiting } from "../lib/accountQrWatch.ts";
@@ -140,7 +138,7 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
     return () => window.removeEventListener(ACCOUNT_QR_WATCH_EVENT, open);
   }, [tellsQrNotice]);
   // a new device joins by signing in only to a PC in the account this browser is signed in to (docs/account.md
-  // "Joining through the account")
+  // "A device joins by signing in")
   const [pcAccount, setPcAccount] = useState<string | null>(null);
   const [pcAddFromAccount, setPcAddFromAccount] = useState<PcAccountStatus["pcAddFromAccount"]>();
   useEffect(() => {
@@ -271,7 +269,7 @@ export function DevicesPage({ auth, security, onSignOut, onRevokedAll, machines,
           </SettingsGroup>
         )}
 
-        <SettingsGroup title={t("Devices and access")} section="devices-more">
+        <SettingsGroup title={t("Devices and access")} section="devices-more" className="[&:not(:has(.settings-row,.settings-hint,.settings-description,button))]:hidden">
           {/* in the hosted shell too (a phone reaching this PC through the relay or directly), there without the switch */}
           {(relayOffered(relay) || inRelayShell()) && <RelayDirectRow relay={relay} readOnly={relayReadOnly || inRelayShell()} />}
           {/* strict mode: one row with its switch; what it ends is said when it is turned on */}
@@ -463,12 +461,12 @@ export function MyPcRow({ machine, outside, items, rename = null, tail, selected
   const runtime = rowSessionUp(machine, row) && machine.runtime !== undefined ? [machine.runtime === "herdr-core" ? "herdr-core" : "herdr TUI", machine.herdr?.version].filter(Boolean).join(" ") : null;
   return (
     <>
-    <li className={`devices-row${online ? "" : " is-away"}${managed ? " has-press-menu" : ""}${selected ? " is-orbit-selected" : ""}`} data-way={way ?? undefined} data-machine={machine.id}
+    <li className={`devices-row [&>.status-dot]:self-center ${online ? "" : "is-away"} ${managed ? "has-press-menu" : ""} ${selected ? "is-orbit-selected" : ""}`} data-way={way ?? undefined} data-machine={machine.id}
       {...(managed ? { ...pressMenu, title: t("Right-click or press and hold for its menu") } : {})}>
       {dot && <StatusDot state={dot} size="inline" />}
       <div className="devices-name">
         {rename !== null
-          ? <input className="input devices-pc-rename" defaultValue={machine.name} maxLength={100} autoFocus aria-label={t("Rename {name}", { name: machine.name })} spellCheck={false} autoComplete="off"
+          ? <input className="input devices-pc-rename w-[min(100%,16rem)]" defaultValue={machine.name} maxLength={100} autoFocus aria-label={t("Rename {name}", { name: machine.name })} spellCheck={false} autoComplete="off"
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
               if (event.key === "Enter") rename(event.currentTarget.value);

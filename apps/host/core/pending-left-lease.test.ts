@@ -16,7 +16,7 @@ const LAUNCHED = 41999;
  */
 function pane() {
   const typed: string[] = [];
-  const now = { status: "working", member: true };
+  const now = { status: "working", member: true, screen: "" };
   let waiting: { reached: () => void; release: Promise<void> } | null = null;
   let starting: { reached: () => void; release: Promise<void> } | null = null;
   spyOn(processStart, "processStartedAtAsync").mockImplementation(async (pid) => {
@@ -25,11 +25,11 @@ function pane() {
     return 1000;
   });
   spyOn(herdr, "paneProcessInfo").mockImplementation(async () => ({ pane_id: "p", shell_pid: 41000, foreground_processes: [{ pid: 41001, name: "codex", argv: ["codex"] }] }) as Awaited<ReturnType<typeof herdr.paneProcessInfo>>);
-  spyOn(herdr, "paneRead").mockImplementation(async () => ({ text: "" }) as Awaited<ReturnType<typeof herdr.paneRead>>);
+  spyOn(herdr, "paneRead").mockImplementation(async () => ({ text: now.screen }) as Awaited<ReturnType<typeof herdr.paneRead>>);
   spyOn(herdr, "paneSendText").mockImplementation(async (_pane, text) => { typed.push(text); });
   spyOn(herdr, "paneSendKeys").mockImplementation(async (_pane, keys) => { typed.push(keys.join(",")); });
   const frames: Array<{ type: string; messages?: Row[] }> = [];
-  const told: { then?: () => void } = {};
+  const told: { then?: (() => void) | undefined } = {};
   const page = { data: connectionData({ deviceId: undefined, readOnly: false }), getBufferedAmount: () => 0,
     send: (value: string) => { frames.push(JSON.parse(value) as { type: string; messages?: Row[] }); told.then?.(); return 1; } };
   let tail: Promise<unknown> = Promise.resolve();
@@ -72,6 +72,21 @@ function pane() {
   return { delivery, page: page as never, typed, frames, told, now, settled, hold, holdStart, opens, leaves, rests };
 }
 
+it("waits for a wrapped masked prompt to clear after the last browser disconnects and the terminal resizes", async () => {
+  const d = pane();
+  d.opens();
+  await d.delivery.pendingFrames.submit(d.page, { type: "submit", id: 1, pane_id: "p", text: "next turn", payload: "next turn", delivery: "queue" });
+  d.delivery.closeConnection(d.page);
+  d.leaves();
+  d.now.screen = "Enter passphrase for key\n'/tmp/key':";
+  await d.rests();
+  expect(d.typed).toEqual([]);
+  expect(d.delivery.pending.list(d.page, "p")).toMatchObject([{ state: "queued" }]);
+  d.now.screen = "";
+  await d.rests();
+  expect(d.typed).toEqual(["\u001b[200~next turn\u001b[201~", "Enter"]);
+});
+
 it("holds a queued message whose sender left the pane during its automatic send, also when the agent only put that send off", async () => {
   const d = pane();
   d.opens();
@@ -109,6 +124,20 @@ const BEFORE_LISTED: Array<[string, (d: Pane) => void, string]> = [
   ["its page opened the pane and left it", (d) => { d.opens(); d.leaves(); }, "first_message_unattended"],
   ["its pane's terminal restarted under its page", (d) => { d.opens(); d.delivery.holdPendingPane("p", RESTARTING); }, "input_not_ready"],
 ];
+
+it("does not publish a first message after the launch runtime changes during identity lookup", async () => {
+  const d = pane();
+  d.now.status = "idle";
+  let current = true;
+  const lookup = d.hold();
+  const asked = d.delivery.queueFirstMessage("p", "first words", "codex", connection(d), null, () => current);
+  await lookup.reached;
+  current = false;
+  lookup.release();
+  await expect(asked).rejects.toMatchObject({ code: "connect_failed" });
+  expect(d.delivery.pending.list(FIRST_MESSAGE_OWNER, "p")).toEqual([]);
+  expect(d.typed).toEqual([]);
+});
 
 it.each(BEFORE_LISTED)("holds a first message when %s while herdr was asked, before the message was listed", async (_what, happens, reason) => {
   const d = pane();

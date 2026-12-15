@@ -2,7 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { agyStartScreenUnused, codexStartScreenUnused, opencodeStartScreenUnused, readsStartScreen, startScreenMetadata } from "./start-screen.ts";
+import { agyInterruptedAtRest, agyStatusRowAtRest, agyStartScreenUnused, codexStartScreenUnused, opencodeStartScreenUnused, promptBoxEmpty, promptBoxHintOnly, readsStartScreen, startScreenMetadata } from "./start-screen.ts";
+import { isCustomAgyStatusRow } from "../../dialogs/agy.ts";
 
 const AGY = [
   "❯ agy",
@@ -187,6 +188,68 @@ describe("startScreenMetadata", () => {
     expect(startScreenMetadata("agy-transcript", crlf)).toEqual({ model: "Gemini 4 Neon", reasoning_effort: "high" });
   });
 
+  it("reads Antigravity's status row with built-in usage indicators appended", () => {
+    const quota = AGY.replace("Gemini 3.8 Flash · high", "Gemini 4 Neon · high ▇ 82%");
+    expect(startScreenMetadata("agy-transcript", quota)).toEqual({ model: "Gemini 4 Neon", reasoning_effort: "high" });
+    const quotaReset = AGY.replace("Gemini 3.8 Flash · high", "auto · Gemini 4 Neon · medium ▇ 82%(3h)");
+    expect(startScreenMetadata("agy-transcript", quotaReset)).toEqual({ model: "Gemini 4 Neon", reasoning_effort: "medium" });
+    const resetOnly = AGY.replace("Gemini 3.8 Flash · high", "Gemini 4 Neon · high resets 3h");
+    expect(startScreenMetadata("agy-transcript", resetOnly)).toEqual({ model: "Gemini 4 Neon", reasoning_effort: "high" });
+    const withTasks = AGY.replace("Gemini 3.8 Flash · high", "Gemini 4 Neon · high ▇ 82%(3h) · 2 task(s) · /tasks");
+    expect(startScreenMetadata("agy-transcript", withTasks)).toEqual({ model: "Gemini 4 Neon", reasoning_effort: "high" });
+  });
+
+  it("tells a turn Agy shows stopped by its own row right above its composer, at rest", () => {
+    const rule = "─".repeat(60);
+    const status = "? for shortcuts                       auto · Gemini 4 Neon · high";
+    const screen = (above: string[], box = [">"], bottom = status) => [...above, rule, ...box, rule, bottom, ""].join("\n");
+    const stop = "  ⎿  Interrupted · What should Antigravity CLI do instead?";
+    // stopped before any reply, and right after a tool ran; a hint or a draft in the box leaves it stopped
+    expect(agyInterruptedAtRest(screen(["> check the logs again", stop]))).toBe(true);
+    expect(agyInterruptedAtRest(screen(["● Ran 2 commands", "  ⎿  exit 0", "", stop, ""]))).toBe(true);
+    expect(agyInterruptedAtRest(screen(["● Explored 7 files", "", stop], ["> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"]))).toBe(true);
+    expect(agyInterruptedAtRest(screen([stop], ["> half a thought", "  on two rows"]))).toBe(true);
+    // a narrow pane wraps the row, at a space or within a word
+    expect(agyInterruptedAtRest(screen(["  ⎿  Interrupted · What should Antigravity", "     CLI do instead?"]))).toBe(true);
+    expect(agyInterruptedAtRest(screen(["  ⎿  Interrupted · What should Anti", "  gravity CLI do", "  instead?"]))).toBe(true);
+    // another row: a tool's own interrupted output, a row cut short, or the stop row with more after it
+    expect(agyInterruptedAtRest(screen(["● Ran 1 command", "  ⎿  Interrupted system call"]))).toBe(false);
+    expect(agyInterruptedAtRest(screen(["  ⎿  Interrupted"]))).toBe(false);
+    expect(agyInterruptedAtRest(screen([stop, "  and then something else"]))).toBe(false);
+    expect(agyInterruptedAtRest(screen(["  Interrupted · What should Antigravity CLI do instead?"]))).toBe(false);
+    // a prompt sent after it, the turn running again, or a bottom that is no composer
+    expect(agyInterruptedAtRest(screen([stop, "> try again"]))).toBe(false);
+    expect(agyInterruptedAtRest(screen([stop], [">"], "esc to cancel"))).toBe(false);
+    expect(agyInterruptedAtRest(screen([stop], ["Run this command?", "> 1. Yes", "  2. No"]))).toBe(false);
+    expect(agyInterruptedAtRest(screen([stop], [" 1. Yes"]))).toBe(false);
+    expect(agyInterruptedAtRest([stop, rule, ">", rule].join("\n"))).toBe(false);
+    expect(agyInterruptedAtRest([stop, ">", "? for shortcuts"].join("\n"))).toBe(false);
+  });
+
+  it("passes over a custom statusLine stacked under Agy's own status row, and only that", () => {
+    const rule = "─".repeat(60);
+    const status = "? for shortcuts                       auto · Gemini 4 Neon · high";
+    const custom = "Gemini 4 Neon (High) · Auto · ctx 26% · 5h 4%";
+    const stop = "  ⎿  Interrupted · What should Antigravity CLI do instead?";
+    const screen = (...bottom: string[]) => [stop, rule, ">", rule, ...bottom, ""].join("\n");
+    // stack_with_default: true draws the custom row under Agy's own, which still tells the composer at rest
+    expect(agyInterruptedAtRest(screen(status, custom), isCustomAgyStatusRow)).toBe(true);
+    expect(agyInterruptedAtRest(screen(status, "", custom), isCustomAgyStatusRow)).toBe(true);
+    expect(agyInterruptedAtRest(screen(status), isCustomAgyStatusRow)).toBe(true);
+    // with no reader of custom rows given, the stacked row is no composer's bottom
+    expect(agyInterruptedAtRest(screen(status, custom))).toBe(false);
+    // the custom row in place of Agy's own, or under a running turn's row, tells no rest
+    expect(agyInterruptedAtRest(screen(custom), isCustomAgyStatusRow)).toBe(false);
+    expect(agyInterruptedAtRest(screen("esc to cancel                         auto · Gemini 4 Neon · high", custom), isCustomAgyStatusRow)).toBe(false);
+    // Agy's own running row under a resting one (a frame drawn over another) is never passed over as a custom row
+    for (const running of ["esc to cancel                         auto · Gemini 4 Neon · high", "esc to cancel   auto · Gemini 4 Neon · high ▇ 82%(3h)", "esc to cancel   Gemini 4 Neon · high · 1 task(s) · /tasks"]) {
+      expect(agyInterruptedAtRest(screen(status, running), isCustomAgyStatusRow)).toBe(false);
+    }
+    // a row that is no custom status (a shell prompt after Agy exited, two of them) is none
+    expect(agyInterruptedAtRest(screen(status, "user@host:~$"), isCustomAgyStatusRow)).toBe(false);
+    expect(agyInterruptedAtRest(screen(status, custom, custom), isCustomAgyStatusRow)).toBe(false);
+  });
+
   it("reads Antigravity's status row, the display name and effort, not the banner", () => {
     expect(startScreenMetadata("agy-transcript", AGY)).toEqual({ model: "Gemini 3.8 Flash", reasoning_effort: "high" });
     const working = AGY.replace("? for shortcuts   Gemini 3.8 Flash · high", "esc to cancel          Gemini 3.8 Flash · high");
@@ -235,3 +298,70 @@ describe("startScreenMetadata", () => {
   });
 });
 
+
+describe("Agy's status row", () => {
+  const rule = "─".repeat(60);
+  it("reads Agy back at its prompt at rest, a background task running or not, and a running turn at work", () => {
+    expect(agyStatusRowAtRest(["answer", rule, ">", rule, "  ● [00:21:42] python3 -u run.py running", rule, "? for shortcuts            auto · Gemini 4 Neon · high · 1 task(s) · /tasks", ""].join("\n"))).toBe(true);
+    expect(agyStatusRowAtRest(["⠋ Thinking", rule, ">", rule, "esc to cancel              auto · Gemini 4 Neon · high · 1 task(s) · /tasks"].join("\n"))).toBe(false);
+    // a dialog's keys, or nothing: not read either way
+    expect(agyStatusRowAtRest(["Run this command?", "> 1. Yes", "  ↑/↓ Navigate · tab Amend"].join("\n"))).toBeNull();
+    expect(agyStatusRowAtRest("\n\n")).toBeNull();
+  });
+});
+
+describe("Agy's input box, as the move reads it", () => {
+  const rule = "─".repeat(60);
+  const screen = (row: string) => ["● answer", "", rule, row, rule, "? for shortcuts                       auto · Gemini 4 Neon · high", ""].join("\n");
+
+  it("reads empty only when the prompt mark stands alone in it", () => {
+    expect(promptBoxEmpty(screen(">"), ">")).toBe(true);
+    expect(promptBoxEmpty(screen("> half a thought"), ">")).toBe(false);
+    expect(promptBoxEmpty(screen("> first line\n  second line"), ">")).toBe(false);
+    // a dialog under the box, or no box at the end: unread, never empty
+    expect(promptBoxEmpty(screen(">") + "Run this command?\n> 1. Yes\n  2. No\n  ↑/↓ Navigate\nesc to cancel\n", ">")).toBeNull();
+    expect(promptBoxEmpty("● answer\n  more output\n", ">")).toBeNull();
+  });
+
+  it("requires Agy's resting footer even when its input line is blank", () => {
+    const idle = screen(">");
+    for (const row of ["esc to cancel", "? for shortcuts · 1 task(s) · /tasks", "Confirm action", ""]) {
+      expect(promptBoxEmpty(idle.replace(/\? for shortcuts.*/, row), ">")).toBeNull();
+    }
+    expect(promptBoxEmpty(idle + "esc to cancel   auto · Gemini 4 Neon · high", ">")).toBeNull();
+  });
+
+  it("takes a fresh Agy's grey hint for an empty box, and typed text for a draft", () => {
+    const hint = screen("> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)");
+    expect(promptBoxEmpty(hint, ">")).toBe(false);
+    expect(promptBoxHintOnly(hint, screen("\x1b[0m\x1b[38;5;12m> \x1b[0m\x1b[38;5;8mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[0m\r"), ">")).toBe(true);
+    expect(promptBoxHintOnly(screen("> typed draft"), screen("\x1b[0m\x1b[38;5;12m> \x1b[0mtyped draft\r"), ">")).toBe(false);
+    expect(promptBoxHintOnly(screen("> hint typed"), screen("\x1b[38;5;12m> \x1b[0m\x1b[38;5;8mhint\x1b[0m typed"), ">")).toBe(false);
+    // the colors dropped (herdr's detection read): no grey seen, so not taken for empty
+    expect(promptBoxHintOnly(hint, hint, ">")).toBe(false);
+  });
+
+  it("ends the grey at the default foreground or another color, and reads an extended color whole", () => {
+    // text typed after the hint whose grey a default-foreground reset (39) ended, not a full reset
+    expect(promptBoxHintOnly(screen("> hint typed"), screen("\x1b[38;5;12m> \x1b[38;5;8mhint\x1b[39m typed"), ">")).toBe(false);
+    // green from the 256-color palette (38;5;2): its 2 is no dim code
+    expect(promptBoxHintOnly(screen("> green"), screen("\x1b[38;5;12m> \x1b[38;5;2mgreen\x1b[0m"), ">")).toBe(false);
+    expect(promptBoxHintOnly(screen("> green"), screen("\x1b[38;5;12m> \x1b[38;2;0;200;0mgreen\x1b[0m"), ">")).toBe(false);
+    // bright black, dim, and grey set together with a background, stay grey
+    expect(promptBoxHintOnly(screen("> hint"), screen("\x1b[38;5;12m> \x1b[90mhint\x1b[0m"), ">")).toBe(true);
+    expect(promptBoxHintOnly(screen("> hint"), screen("\x1b[38;5;12m> \x1b[2mhint\x1b[0m"), ">")).toBe(true);
+    expect(promptBoxHintOnly(screen("> hint"), screen("\x1b[38;5;12m> \x1b[48;5;2;38;5;8mhint\x1b[0m"), ">")).toBe(true);
+  });
+});
+
+describe("OmO's input box, as the move reads it", () => {
+  const rule = "─".repeat(60);
+  const screen = (row: string) => ["answer", "", rule, row, rule, "~/proj • main • 71K/1M (7.1%) (auto)        (team) claude:medium", "(OmO) mem:proj done", ""].join("\n");
+
+  it("reads empty only when its mark stands alone in it", () => {
+    expect(promptBoxEmpty(screen("❯"), "❯")).toBe(true);
+    expect(promptBoxEmpty(screen("❯ draft"), "❯")).toBe(false);
+    // another agent's mark is no OmO box
+    expect(promptBoxEmpty(screen("❯"), ">")).toBeNull();
+  });
+});

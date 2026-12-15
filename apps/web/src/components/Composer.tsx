@@ -16,6 +16,13 @@ import "./Composer.css";
 
 import type { AgentStatus, ClientRole, ConversationMetadata, PlanSummary, SlashCommand } from "../../../../packages/protocol/protocol.ts";
 import { AttachmentTiles, type ComposerNote } from "./ComposerAttachments.tsx";
+import {
+  COMPOSER_MEASURE_CLS,
+  COMPOSER_SURFACE_BASE_CLS,
+  COMPOSER_SURFACE_DRAGGING_CLS,
+  COMPOSER_SURFACE_IDLE_CLS,
+  COMPOSER_TEXT_CLS,
+} from "./composerClasses.ts";
 import { ComposerLeftControls, ComposerQuickRows, ComposerSendStop } from "./ComposerControls.tsx";
 import { ComposerMenus } from "./ComposerMenu.tsx";
 import { ComposerNoteLine } from "./ComposerNoteLine.tsx";
@@ -27,6 +34,7 @@ import { skillSyntax } from "../../../../packages/protocol/skill-syntax.ts";
 import { labelledAgent } from "../../../../packages/protocol/supported-agents.ts";
 import { useMachineApi, useMachineId } from "../lib/machineContext.tsx";
 import { composerDraftKey, composerDrafts, underSendLock } from "../lib/composerDraft.ts";
+import { currentCodexThread } from "../lib/liveSessions.ts";
 import { tally, usageCounters, useShownCount } from "../lib/usageCounters.ts";
 import { onQuoted } from "../lib/chatQuote.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
@@ -47,6 +55,7 @@ import {
   type DraftRefusal,
   draftSendNote,
   editBetween,
+  fieldText,
   MAX_COMPOSER_CHARS,
   namesHiddenCommand,
   type PlacedMention,
@@ -69,6 +78,7 @@ import type { GalleryImage } from "../lib/imageViewer.ts";
 import { sideQuestionOf, sideQuestions } from "../lib/sideQuestions.ts";
 import { VoiceRecordingPill, useDictation } from "./VoiceInput.tsx";
 import { usePaneCommands } from "../lib/usePaneCommands.ts";
+import { isImeComposingKey } from "../lib/ime.ts";
 import { useT } from "../lib/i18n.ts";
 import { modalOpen } from "../lib/focus.ts";
 
@@ -80,7 +90,8 @@ export interface ComposerProps {
   autoFocus?: boolean;
   active?: boolean;
   agent: string | null;
-  agentStatus?: AgentStatus;
+  agentStatus?: AgentStatus | undefined;
+  codexTarget?: string | null;
   backgroundTasks?: number;
   plan?: PlanSummary | null;
   backgroundWait?: boolean;
@@ -97,7 +108,7 @@ export interface ComposerProps {
   /** the connection's confirmed role; "observe" also for a device that may only watch (PaneTerminal): the composer takes no input */
   role?: ClientRole;
   inert?: boolean;
-  onOpenHistory?: () => void;
+  onOpenHistory?: (() => void) | undefined;
   onSend: (text: string, clearDraft?: string, sendAnyway?: boolean, agentOnly?: boolean, now?: boolean, hold?: boolean) => boolean | string | DraftRefusal | Promise<boolean | string | DraftRefusal>;
   onClaim?: (delta: 1 | -1) => void;
   onAbort: () => void;
@@ -121,7 +132,6 @@ function draftOffset(text: string, offset: number): number {
   return offset;
 }
 
-const fieldText = (draft: string): string => draft.replace(/\r\n?/g, "\n");
 
 function readSlashUsage(): Record<string, number> {
   try {
@@ -143,6 +153,7 @@ export function Composer({
   active = true,
   agent,
   agentStatus,
+  codexTarget = null,
   backgroundTasks = 0,
   plan = null,
   backgroundWait = false,
@@ -194,7 +205,8 @@ export function Composer({
     (listener: () => void) => composerDrafts.subscribe(draftKey, listener),
     [draftKey],
   );
-  const { text: saved, sending } = useSyncExternalStore(subscribeDraft, () => composerDrafts.read(draftKey));
+  const { text: saved, sending, codexThread: origin } = useSyncExternalStore(subscribeDraft, () => composerDrafts.read(draftKey));
+  const thread = currentCodexThread(paneId, machineId);
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
   /** the draft's images as `[Image #n]` labels (lib/imageLabels.ts): the box shows the label, the saved draft and the send hold the path */
@@ -206,18 +218,21 @@ export function Composer({
   const text = useMemo(() => boxed(saved), [boxed, saved, draftKey]);
   // what Send checks against the cap: each image's label goes out as its longer path
   const outgoing = useMemo(() => drafted(text), [drafted, text, saved, draftKey]);
-  // each time the terminal disconnects: a send that waited for the lock goes only on the connection it was pressed on (#2369)
+  // A delayed tap belongs to the connection and Codex selection it was pressed on.
   const drops = useRef(0);
   const wasConnected = useRef(connected);
+  const lastTarget = useRef(codexTarget);
+  if (lastTarget.current !== codexTarget) { drops.current++; lastTarget.current = codexTarget; }
   if (wasConnected.current !== connected) { if (!connected) drops.current++; wasConnected.current = connected; }
   // the box's own writes: its upload places (below) move with them, so they are no replacement
   const setText = useCallback((value: string | ((previous: string) => string), how?: BoxEdit) => composerDrafts.set(draftKey, (previous) => {
     // a field's text has the field's LF lines, and so has its edit: its labels are followed in them
     const from = boxed(typeof value === "string" ? fieldText(previous) : previous);
     return drafted(typeof value === "string" ? value : value(from), from, how);
-  }, "box"), [boxed, draftKey, drafted]);
+  }, "box", thread ?? null), [boxed, draftKey, drafted, thread]);
   const commentsKey = replyCommentsKey(paneStorageId(machineId, paneId));
-  const comments = useReplyComments(commentsKey);
+  const storedComments = useReplyComments(commentsKey);
+  const comments = useMemo(() => storedComments.filter(item => item.codexThread === undefined || item.codexThread === thread), [storedComments, thread]);
   const commentsHeld = comments.length > 0 && commentsWait(text, answerHint !== null);
   const reservation = useSyncExternalStore(replyComments.subscribe, replyComments.reservation);
   const free = useMemo(() => replyComments.unreserved(comments), [comments, reservation]);
@@ -457,10 +472,15 @@ export function Composer({
   /** `history`: the browser's undo or redo that made the edit */
   const syncTextarea = (element: HTMLTextAreaElement, history?: BoxEdit["history"]): void => {
     const { value, selectionStart, selectionEnd } = element;
-    // a textarea reports CRLF and CR as LF: a draft that holds them (a pasted clipboard) is not edited by that
-    if (viewOnly || value === fieldText(boxed(composerDrafts.read(draftKey).text))) return;
+    if (viewOnly) return;
+    const draftField = fieldText(boxed(composerDrafts.read(draftKey).text));
     // the composer still shows while the masked field is not drawn: what was typed or committed there goes nowhere
-    if (secretUp?.()) { element.value = fieldText(boxed(composerDrafts.read(draftKey).text)); return; }
+    if (secretUp?.()) { if (value !== draftField) element.value = draftField; return; }
+    // a long text a phone keyboard put in at once goes in as a file, as a paste does (useComposerPaste): also one the
+    // box clipped back to the very text its selection held, which leaves the value as it was
+    if (takeKeyboardInsert(element)) return;
+    // a textarea reports CRLF and CR as LF: a draft that holds them (a pasted clipboard) is not edited by that
+    if (value === draftField) return;
     barePick.current = null;
     syncPlaces(textRef.current);
     // The first actual input adopts the field's line endings. Translate the tracked ranges
@@ -579,6 +599,10 @@ export function Composer({
   const send = useCallback((clearDraft?: string, sendAnyway = false, now = false, hold = false): boolean => {
     if (composingRef.current) return false;
     if (viewOnly || !connected || uploading || roomless || sending || (text.trim().length === 0 && carried.length === 0)) return false;
+    if (origin !== undefined && origin !== thread) {
+      setNote(t("This draft belongs to another Codex conversation. Switch back or edit it to send it here."));
+      return false;
+    }
     if (/^\/resume$/iu.test(text.trim()) && onOpenHistory && commands.some((row) => commandListed(row) && (row.trigger ?? "/") === "/" && row.source === "builtin" && row.name === "resume")) { setMenuDismissed(true); onOpenHistory(); return true; }
     // `/btw <question>` asks beside the conversation and never enters it; OMP answers its own /btw in its terminal
     const side = agent !== null && kind !== "omp" ? sideQuestionOf(text) : null;
@@ -681,7 +705,7 @@ export function Composer({
     return underSendLock(draftKey, () => {
       try { return claim(); } finally { release(); }
     });
-  }, [agent, askSideQuestion, attachments, boxed, closeSideQuestion, carried, commands, commentsKey, connected, dictation.forget, draftKey, drafted, forgetErased, kind, machineId, movePlaces, onClaim, onOpenHistory, onSend, paneId, releasePreview, replaceText, roomless, sending, syncPlaces, t, text, uploading, viewOnly]);
+  }, [agent, askSideQuestion, attachments, boxed, closeSideQuestion, carried, commands, commentsKey, connected, dictation.forget, draftKey, drafted, forgetErased, kind, machineId, movePlaces, onClaim, onOpenHistory, onSend, origin, paneId, releasePreview, replaceText, roomless, sending, syncPlaces, t, text, thread, uploading, viewOnly]);
   /** a side question's answer put in the box, quoted, after what is there: the person sends it, or not */
   const addToMessage = useCallback((quoted: string) => {
     const current = textRef.current.trimEnd();
@@ -697,7 +721,7 @@ export function Composer({
   sendRef.current = send;
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
-  const { commitWait, sendTapped, sendCommitted } = useCommitWait({ connected, send, sendRef, connectedRef, textRef, textareaRef, composingRef, setNote });
+  const { commitWait, sendTapped, sendCommitted } = useCommitWait({ connected, drops, send, sendRef, connectedRef, textRef, textareaRef, composingRef, setNote });
 
   const sendBeside = useCallback((deliver: () => ReturnType<typeof onSend>, draft?: string) => {
     if (!connected || sending) return;
@@ -738,7 +762,7 @@ export function Composer({
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       // an IME keeps its keys; WebKit can send the committing Enter after compositionend, as key code 229
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (isImeComposingKey(event)) return;
       if (menuOpen && trigger) {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
@@ -809,10 +833,17 @@ export function Composer({
     [acceptSuggestion, agentStatus, carried.length, choices, connected, holdShortcutEnabled, menuDismissed, menuOpen, mobile, offered, onAbort, selectCompletion, selectedIndex, send, sendBeside, setTextAndCaret, enterSends, trigger, waitingAnswer],
   );
 
-  const { pasteAttachmentAsText, onPaste } = useComposerPaste({
+  const { pasteAttachmentAsText, onPaste, onBeforeInput, takeKeyboardInsert } = useComposerPaste({
     textRef, textareaRef, composingRef, compositionStart, places, placed, pastedTexts, pasteCutNote, syncPlaces, removeAttachment,
     uploadImages, placeHere, readSelection, drafted, setTextAndCaret, setNote, attachLongPaste: settings.composerAttachLongPaste, viewOnly, secretUp,
   });
+  // React's onBeforeInput is not the native event: its inputType tells a keyboard's insertion from a paste or a composition
+  useEffect(() => {
+    const box = textareaRef.current;
+    if (!box) return;
+    box.addEventListener("beforeinput", onBeforeInput);
+    return () => box.removeEventListener("beforeinput", onBeforeInput);
+  }, [onBeforeInput]);
 
   const onDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
@@ -837,7 +868,7 @@ export function Composer({
   const dictating = dictation.voice.state === "starting" || dictation.voice.state === "recording";
   useEffect(() => { if (dictating) tally(() => usageCounters.paneUse("composer_voice", machineId)); }, [dictating, machineId]);
   const hint = composerStatusHint({ uploading, connected, text: outgoing, noRoom: roomless !== undefined });
-  const paneModel = usePaneModel(paneId, agent, metadata, !viewOnly && agent !== null, agentStatus);
+  const paneModel = usePaneModel(paneId, agent, metadata, !viewOnly && agent !== null, agentStatus, codexTarget);
   const { model: shownModel, effort: shownEffort } = paneModel.shown;
   const listedModel = paneModel.state?.models.find((choice) => choice.id === shownModel);
   const model = !shownModel ? null : listedModel ? { text: listedModel.label, named: listedModel.label !== shownModel } : reportedModelName(shownModel, paneModel.state?.models ?? []);
@@ -879,7 +910,7 @@ export function Composer({
 
       <div
         ref={surfaceRef}
-        className={`composer-surface${dragging ? " is-dragging" : ""}`}
+        className={`${COMPOSER_SURFACE_BASE_CLS} ${dragging ? COMPOSER_SURFACE_DRAGGING_CLS : COMPOSER_SURFACE_IDLE_CLS}`}
         data-compact={statusCompact ? "" : undefined}
         onDragEnter={(event) => {
           event.preventDefault();
@@ -923,7 +954,7 @@ export function Composer({
             // in a frame, after the caret of dictation held through the composition has landed
             setTimeout(() => requestAnimationFrame(() => { if (mounted.current) placeWaitingMentions(); }), 0);
           }}
-          className="composer-text"
+          className={COMPOSER_TEXT_CLS}
           rows={1}
           maxLength={MAX_COMPOSER_CHARS}
           value={fieldText(text)}
@@ -956,7 +987,7 @@ export function Composer({
         />
         <textarea
           ref={measurementRef}
-          className="composer-measure"
+          className={COMPOSER_MEASURE_CLS}
           rows={1}
           value={text}
           placeholder={placeholder}

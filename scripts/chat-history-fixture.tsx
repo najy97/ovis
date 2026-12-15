@@ -7,9 +7,12 @@ import { ChatView } from "../apps/web/src/components/ChatView.tsx";
 import { useWholeOutput } from "../apps/web/src/lib/useWholeOutput.ts";
 import { MachineContext } from "../apps/web/src/lib/machineContext.tsx";
 import { useUpdates } from "../apps/web/src/lib/updates.ts";
-import { observePaneSessions, paneSessionKey, prefetchPaneConversation } from "../apps/web/src/lib/api.ts";
+import { observePaneSessions } from "../apps/web/src/lib/liveSessions.ts";
+import { paneSessionKey } from "../packages/protocol/live-session.ts";
+import { prefetchPaneConversation } from "../apps/web/src/lib/api.ts";
 import { UpdateNotice } from "../apps/web/src/components/UpdateControls.tsx";
 import { loadKatex } from "../apps/web/src/components/Markdown.tsx";
+import "../apps/web/src/tailwind.css";
 import "../apps/web/src/styles.css";
 
 declare global { interface Window { qa: { requests: { url: string; signal: AbortSignal; resolve: (text: string) => void; reject: () => void }[]; commits: string[][]; answered: string[]; target: (url: string, scope: string) => void; chat: (pane: string, machine?: string) => void; select: (pane: string, machine: string, agent?: string) => void; refresh: () => void; session: (pane: string, value: string) => void; press: (pane: string) => void; visible: (visible: boolean) => void; katex: () => Promise<"loaded" | "failed"> } } }

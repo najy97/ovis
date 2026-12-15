@@ -39,6 +39,7 @@ const SHARED_HARNESS_SCRIPTS = new Set([
   "scripts/live-browser-harness.ts",
   "scripts/own-herdr.ts",
   "scripts/own-processes.ts",
+  "scripts/script-parts.ts",
   "scripts/settings-page.ts",
   "scripts/test-herdr.ts",
   "scripts/test-shell.ts",
@@ -123,7 +124,7 @@ export const BROWSER_SURFACES: readonly BrowserSurface[] = [
   {
     id: "account",
     summary: "Account sign-in, signed PC/device list, join approvals and device security",
-    sources: /^(?:apps\/web\/src\/components\/(?:Account|AccessGate|Device)|apps\/web\/src\/lib\/(?:account|i18n\/devices)|server\/(?:account\/|(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:auth|devices|access)\.ts)|packages\/(?:protocol|mux|crypto)\/account)/,
+    sources: /^(?:apps\/web\/src\/components\/(?:Account|AccessGate|Device)|apps\/web\/src\/lib\/(?:account|i18n\/devices)|server\/(?:account\/|(?:(?:platform|herdr-host|terminal|agents|panes|services|routes)\/(?:[\w-]+\/)*)?(?:auth|devices|access)\.ts)|packages\/(?:protocol|mux|crypto)\/account|packages\/account\/)/,
     scripts: /^scripts\/(?:account-|relay-account-|my-pcs-|device-security-|security-summary-|lan-exposure-notice-|ui-access-)/,
   },
   {
@@ -154,7 +155,7 @@ export const BROWSER_SURFACES: readonly BrowserSurface[] = [
     id: "shell",
     summary: "App shell layout, split panes, tabs, mobile viewport/keyboard, sheets, Back navigation and Safari polyfills",
     sources: /^(?:apps\/web\/index\.html$|apps\/web\/src\/(?:App\.tsx|main\.tsx)|apps\/web\/src\/components\/(?:AppCrash|Header|Pane|Split|Tab|Sheet)|apps\/web\/src\/lib\/(?:sheet|viewport|externalLink))/,
-    scripts: /^scripts\/(?:ui-regression|ui-contexts-|reconnect-header-|header-context-|drawer-modal-|phone-split-grid-|touch-long-press-|context-menu-|deep-link-|health-flap-|boot-loading-|render-crash-|old-safari-|keyboard-viewport-|mobile-viewport-|phone-safe-area-|phone-back-|phone-glass-header-|sheet-outside-tap-|narrow-pane-|tab-|pane-lifetime-|pane-mute-|header-lens-|link-menu-|external-link-|wake-lock-|tap-targets-)/,
+    scripts: /^scripts\/(?:ui-regression|ui-queue-|ui-uploads-|ui-contexts-|reconnect-header-|header-context-|drawer-modal-|phone-split-grid-|touch-long-press-|context-menu-|deep-link-|health-flap-|boot-loading-|render-crash-|old-safari-|keyboard-viewport-|mobile-viewport-|phone-safe-area-|phone-back-|phone-glass-header-|sheet-outside-tap-|narrow-pane-|tab-|pane-lifetime-|pane-mute-|header-lens-|link-menu-|external-link-|wake-lock-|tap-targets-)/,
   },
 ];
 
@@ -294,7 +295,7 @@ function buildIndex(root: string): RepoIndex {
     return list;
   };
 
-  const sources = ["apps/web/src", ...HOST_ROOTS, "packages/protocol", "packages/crypto", "packages/mux", "packages/ghostty-wasm", "apps/web/site/demo"]
+  const sources = ["apps/web/src", ...HOST_ROOTS, "packages/protocol", "packages/crypto", "packages/mux", "packages/ghostty-wasm", "packages/account", "apps/web/site/demo"]
     .flatMap((dir) => walkFiles(root, dir))
     .filter((file) => INDEXED_SOURCE.test(file) && !TEST_SOURCE.test(file));
 

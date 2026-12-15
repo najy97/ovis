@@ -1,7 +1,7 @@
 /**
  * The desktop app signs in through the system browser (lib/account/desktop.ts), and the PC's own window in a
  * browser on the PC through the loopback redirect (lib/account/ownWindow.ts); any other browser on the PC's
- * address, which no sign-in can be sent back to, signs in with a code (lib/account/deviceSignIn.ts): one button
+ * address, which no sign-in can be sent back to, signs in with a code (packages/account/deviceSignIn.ts): one button
  * and the Ovis link page where the service has it, else the provider's device flow.
  */
 import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -11,25 +11,27 @@ import { deleteAccount, holdingSessionStore, installSignInAgain } from "../lib/a
 import { availableFrom, settlingUntil, useSettlingDeadline } from "../lib/account/methodSettling.ts";
 import { desktopAccount, desktopProviders, desktopSignIn } from "../lib/account/desktop.ts";
 import { fetchBridgeHealth, fetchRelay } from "../lib/api.ts";
-import { startDeviceSignIn, startLinkPageSignIn, type DeviceSignInProvider } from "../lib/account/deviceSignIn.ts";
+import { startDeviceSignIn, startLinkPageSignIn, type DeviceSignInProvider } from "../../../../packages/account/deviceSignIn.ts";
 import { within } from "../lib/account/join.ts";
 import { myPcs, type MyPc } from "../lib/account/myPcs.ts";
 import { noteAccountRow } from "../lib/account/accountRowHint.ts";
 import { addOwnSignInMethod, ownWindowSignIn, pcServiceHere, useOwnWindowRedirect } from "../lib/account/ownWindow.ts";
-import { accountNow, AccountService, indexedAccountService } from "../lib/account/service.ts";
-import { AccountServiceError, DEVICE_PROVIDERS, offeredProviders, sameSignIn, SignedOutError, type DeviceProvider, type OfferedProviders } from "../lib/account/service-wire.ts";
-import type { AccountIdentityList } from "../lib/account/identityAnswers.ts";
-import { SignInError } from "../lib/account/signin.ts";
+import { accountNow, AccountService, indexedAccountService } from "../../../../packages/account/service.ts";
+import { AccountServiceError, DEVICE_PROVIDERS, offeredProviders, sameSignIn, SignedOutError, type DeviceProvider, type OfferedProviders } from "../../../../packages/account/service-wire.ts";
+import type { AccountIdentityList } from "../../../../packages/account/identityAnswers.ts";
+import { SignInError } from "../../../../packages/account/signin.ts";
 import { trySignInKey } from "../lib/account/signInKey.ts";
-import { indexedAccountStore, type AccountProvider, type AccountSession, type AccountStore } from "../lib/account/store.ts";
+import { indexedAccountStore, type AccountProvider, type AccountSession, type AccountStore } from "../../../../packages/account/store.ts";
 import { currentLocale, useT, type Translate } from "../lib/i18n.ts";
 import { deviceOs, thisDeviceLabel } from "../lib/phone.ts";
 import { ExternalLink } from "../lib/externalLink.ts";
-import { AccountPcList, AccountSignIn, PROVIDER_NAMES, providerChoice } from "./AccountPcs.tsx";
+import { PROVIDER_NAMES, providerChoice } from "../lib/account/providerNames.ts";
+import { AccountPcList, AccountSignIn } from "./AccountPcs.tsx";
 import { AccountHead, ManageAccountSheet } from "./AccountHead.tsx";
 import { AccountManageLists } from "./AccountManage.tsx";
 import { AccountMethods, InUseSteps, methodRefusalText } from "./AccountMethods.tsx";
-import { ADDED_POLL_MS, AddThisPc, ANSWER_MS, pageHidden, SIGNED_IN_RETRY_MS, warned, type SignedInHere } from "./AddThisPc.tsx";
+import { ADDED_POLL_MS } from "../lib/useRelay.ts";
+import { AddThisPc, ANSWER_MS, pageHidden, SIGNED_IN_RETRY_MS, warned, type SignedInHere } from "./AddThisPc.tsx";
 import { QrCode } from "./QrCode.tsx";
 import { SettingsGroup, SettingsQuery, SettingsRow } from "./SettingsControls.tsx";
 import { signInAgainWith } from "./useSignInAgainHere.ts";
@@ -622,8 +624,8 @@ export function AccountSection({ onAccount, recheck = 0, opensAll, withdrawn, si
           {linkPage
             ? (
               <div className="account-sign-in">
-                <button type="button" className="btn btn-primary account-provider" data-provider="ovis" onClick={() => signIn("github", addsPc)}>{addsPc ? t("Sign in and add this PC") : t("Sign in")}</button>
-                {view.notice !== undefined && view.error === null && <p className="account-fineprint account-notice" role="status">{view.notice}</p>}
+                <button type="button" className="btn btn-primary account-provider relative inline-flex h-auto min-h-[var(--touch-target)] w-full min-w-0 items-center justify-center px-[calc(var(--space-4)+var(--icon-size)+var(--space-2))] py-2 text-center leading-[var(--lh-tight)] font-medium whitespace-normal wrap-anywhere [@media(max-width:240px)]:ps-[calc(var(--space-3)+var(--icon-size)+var(--space-2))] [@media(max-width:240px)]:pe-3" data-provider="ovis" onClick={() => signIn("github", addsPc)}>{addsPc ? t("Sign in and add this PC") : t("Sign in")}</button>
+                {view.notice !== undefined && view.error === null && <p className="account-fineprint account-notice mt-4 mb-0 text-xs leading-[var(--lh-base)] text-balance wrap-anywhere text-text-dim [&_a]:text-inherit [&_a]:underline [&_a]:underline-offset-[0.15em]" role="status">{view.notice}</p>}
                 {view.error !== null && <p className="account-error" role="alert">{view.error}</p>}
               </div>
             )
@@ -646,7 +648,7 @@ export function AccountSection({ onAccount, recheck = 0, opensAll, withdrawn, si
         </SettingsRow>
       )}
       {view.kind === "device-code" && (
-        <div className="settings-item account-device">
+        <div className="settings-item account-device flex flex-col gap-2">
           {view.userCode === null
             ? <p className="settings-description" role="status">{t("Signing in…")}</p>
             : view.provider === "ovis"
@@ -654,18 +656,18 @@ export function AccountSection({ onAccount, recheck = 0, opensAll, withdrawn, si
                 <>
                   <p className="settings-description">{t("On any device, open {address} and enter this code, then continue with {providers}. Enter it only if you started this sign-in on this page.", { address: linkAddress(view.verificationUri), providers: providerChoice(currentLocale(), offer !== null && offer.page.length > 0 ? offer.page : offer?.device ?? ["github"]) })}</p>
                   {view.verificationUriComplete !== null && <QrCode value={view.verificationUriComplete} label={t("QR code of the sign-in page with this code filled in")} />}
-                  <output className="account-device-code" aria-live="polite">{view.userCode}</output>
+                  <output className="account-device-code font-mono text-pairing font-semibold tracking-[var(--tracking-code)] text-text-strong select-all" aria-live="polite">{view.userCode}</output>
                   <p className="settings-description" role="status">{t("Waiting for the sign-in…")}</p>
                 </>
               )
               : (
                 <>
                   <p className="settings-description">{t("Open {provider} and enter this code. Enter it only if you started this sign-in on this page.", { provider: PROVIDER_NAMES[view.provider] })}</p>
-                  <output className="account-device-code" aria-live="polite">{view.userCode}</output>
+                  <output className="account-device-code font-mono text-pairing font-semibold tracking-[var(--tracking-code)] text-text-strong select-all" aria-live="polite">{view.userCode}</output>
                   <p className="settings-description" role="status">{t("Waiting for {provider}…", { provider: PROVIDER_NAMES[view.provider] })}</p>
                 </>
               )}
-          <div className="account-device-actions">
+          <div className="account-device-actions flex flex-wrap gap-2">
             {view.userCode !== null && (
               <ExternalLink kind="sign-in" className="btn btn-primary" href={view.verificationUri}>
                 {view.provider === "ovis" ? t("Open the sign-in page") : t("Open {provider}", { provider: PROVIDER_NAMES[view.provider] })}
@@ -684,7 +686,7 @@ export function AccountSection({ onAccount, recheck = 0, opensAll, withdrawn, si
     : null;
   const deleteActions = (
     <>
-      <button type="button" className={asked !== null ? "btn btn-danger" : searching ? "btn" : "account-delete-link"} data-action="delete-account" data-confirm={asked !== null ? "delete-account" : undefined}
+      <button type="button" className={asked !== null ? "btn btn-danger" : searching ? "btn" : "account-delete-link list-none self-start cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-xs text-text-dim hover:enabled:text-text-strong forced-colors:border [&::-webkit-details-marker]:hidden"} data-action="delete-account" data-confirm={asked !== null ? "delete-account" : undefined}
         disabled={deleteOut !== null} aria-busy={deleteOut !== null ? "true" : undefined}
         onClick={() => { if (asked !== null) confirmDelete(asked); else askDelete(); }}>{asked !== null ? t("Delete account for good?") : t("Delete account")}</button>
       {asked !== null && <button type="button" className="btn btn-ghost" onClick={() => setDeleteAsked(null)}>{t("Cancel")}</button>}
@@ -705,19 +707,19 @@ export function AccountSection({ onAccount, recheck = 0, opensAll, withdrawn, si
         : bridge === null
           ? (
             <details className="settings-item account-delete">
-              <summary className="account-delete-link">{t("Delete account")}</summary>
+              <summary className="account-delete-link list-none self-start cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-xs text-text-dim hover:text-text-strong forced-colors:border [&::-webkit-details-marker]:hidden">{t("Delete account")}</summary>
               <p className="settings-description">{whereToDelete}</p>
             </details>
           )
           : (
             <div className="settings-item account-delete">
               {deleteSays !== null && <p className="settings-description">{deleteSays}</p>}
-              <div className="account-delete-actions">{deleteActions}</div>
+              <div className="account-delete-actions flex flex-wrap items-center gap-2">{deleteActions}</div>
             </div>
           )}
       {deleteRefused !== null && <p className="settings-condition" role="alert">{deleteRefused}</p>}
       {reauthShown?.action === "delete" && (
-        <div className="settings-item account-reauth" role="alert">
+        <div className="settings-item account-reauth flex flex-col items-start gap-2" role="alert">
           <p className="settings-description">{t("To delete your account, sign in again with {provider} first.", { provider: PROVIDER_NAMES[view.provider] })}</p>
           <button type="button" className="btn btn-primary" onClick={signInAgain}>{t("Sign in again")}</button>
         </div>
@@ -731,7 +733,7 @@ export function AccountSection({ onAccount, recheck = 0, opensAll, withdrawn, si
       offered={bridge === null ? [] : providers} hint={bridge === null ? t("Add another way to sign in from the Ovis desktop app.") : undefined}
       onAdd={(provider) => void addMethod(provider)} onRemove={(provider) => removeMethod(provider)}>
       {reauthShown !== null && reauthShown.action !== "delete" && (
-        <div className="account-reauth" role="alert">
+        <div className="account-reauth flex flex-col items-start gap-2" role="alert">
           <p className="settings-description">{bridge === null
               // a sign-in again stays with this account's provider, at its own device page, never the link page's choice
               ? t("To change how you sign in, sign in again with {provider} on its own sign-in page first.", { provider: PROVIDER_NAMES[view.provider] })
@@ -762,7 +764,7 @@ export function AccountSection({ onAccount, recheck = 0, opensAll, withdrawn, si
           {managing && (
             <ManageAccountSheet account={view.account} onClose={() => { setManagedAccount(null); deleteAsks.current++; setDeleteAsked(null); }}>
               {methodsPart}
-              {plan !== null && <div className="settings-row account-plan-row"><span className="settings-label">{t("Plan|account plan")}</span><span className="account-plan">{plan}</span></div>}
+              {plan !== null && <div className="settings-row account-plan-row flex items-center justify-between gap-2"><span className="settings-label">{t("Plan|account plan")}</span><span className="account-plan text-xs tabular-nums text-text-dim">{plan}</span></div>}
               <AccountManageLists key={view.account} account={view.account} watching={watching} settling={settling !== null} onSignedOut={() => void load()} />
               {deleteParts}
               {/* a change made in the sheet says why it failed in the sheet */}

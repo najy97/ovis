@@ -1,4 +1,5 @@
 import { hasNoControlCharacters, CLAUDE_EFFORTS, CLAUDE_ULTRACODE_SETTINGS, CODEX_EFFORTS, DSH_EFFORTS, MODEL_NAME } from "../../../../packages/protocol/launch-rules.ts";
+import type { Translate } from "./i18n.ts";
 
 export { CLAUDE_EFFORTS, CODEX_EFFORTS };
 
@@ -20,7 +21,7 @@ const CODEX_ARGS: Record<Exclude<CodexLaunchMode, "default">, string[]> = {
  * The permission flag each other agent's own command line takes, read from its `--help` in an isolated HOME on
  * 2026-11-29 (the version beside each). `switch`: one setting that skips asking; `modes`: the values of one flag, with
  * the one that skips asking (Settings → Permissions' "Skip confirmations for every agent"). Kiro takes its flag on
- * `chat` only (the top level refuses it), and herdr types `kiro-cli` for the kind kiro (apps/host/herdr-core/core-wire.ts),
+ * `chat` only (the top level refuses it), and herdr types `kiro-cli` for the kind kiro (apps/host/herdr-core/core-wire-parts.ts),
  * so its words lead the launch. Ovis only adds these to the command line; no agent's own settings file is written.
  */
 export type AgentPermission =
@@ -46,6 +47,26 @@ export const AGENT_PERMISSIONS: Readonly<Record<string, AgentPermission>> = {
 export const PERMISSION_ON = "on";
 /** each agent's choice by its kind; an agent absent adds no flag, as before */
 export type AgentPermissions = Readonly<Record<string, string>>;
+
+/**
+ * The permission choices a launch of this agent takes, labelled (Settings → Permissions and the new workspace, tab and
+ * worktree dialogs): Claude Code's modes, Codex's presets, another agent's flag values; null where Ovis sets none.
+ */
+export function permissionOptions(kind: string, t: Translate): { value: string; label: string }[] | null {
+  if (kind === "claude") return CLAUDE_LAUNCH_MODES.map((mode) => ({ value: mode, label: claudeModeName(mode, t) }));
+  if (kind === "codex") return CODEX_LAUNCH_MODES.map((mode) => ({ value: mode, label: codexModeName(mode, t) }));
+  const permission = Object.hasOwn(AGENT_PERMISSIONS, kind) ? AGENT_PERMISSIONS[kind]! : null;
+  if (permission === null) return null;
+  return [{ value: "", label: t("Agent default") }, ...(permission.kind === "switch" ? [{ value: PERMISSION_ON, label: t("Run without asking") }] : permission.modes.map((mode) => ({ value: mode, label: mode })))];
+}
+
+export function claudeModeName(mode: ClaudeLaunchMode, t: Translate): string {
+  return mode === "acceptEdits" ? t("Accept edits") : mode === "auto" ? t("Auto") : mode === "plan" ? t("Plan")
+    : mode === "dontAsk" ? t("Don't ask") : mode === "bypassPermissions" ? t("Bypass permissions") : t("Agent default");
+}
+export function codexModeName(mode: CodexLaunchMode, t: Translate): string {
+  return mode === "readOnly" ? t("Read only") : mode === "auto" ? t("Auto") : mode === "fullAccess" ? t("Full access") : t("Agent default");
+}
 
 /** the value that skips asking for an agent of AGENT_PERMISSIONS */
 export function skipPermission(permission: AgentPermission): string {
@@ -157,7 +178,7 @@ export function launchCapabilities(kind: string): LaunchCapabilities {
 export interface LaunchChoices {
   model?: string;
   effort?: string;
-  ultracode?: boolean;
+  ultracode?: boolean | undefined;
   prompt?: string;
 }
 

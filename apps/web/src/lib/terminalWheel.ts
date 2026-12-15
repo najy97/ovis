@@ -1,3 +1,4 @@
+import { labelledAgent } from "../../../../packages/protocol/supported-agents.ts";
 import type { GhosttyTerminal } from "./ghostty/terminal.ts";
 import { HERDR_MOUSE_SCROLL_LINES } from "./wheelSteps.ts";
 
@@ -10,6 +11,8 @@ interface WheelViewport {
   readonly drag: (event: WheelEvent) => boolean;
   readonly adopted: () => boolean;
   readonly mirrored: () => boolean;
+  readonly readHistory?: () => boolean;
+  readonly oneRow: (mouse: GhosttyTerminal["mouseTrackingMode"]) => boolean;
   readonly pan?: (event: WheelEvent) => boolean;
   readonly scroll: (lines: number) => void;
 }
@@ -30,6 +33,11 @@ export function canPanTerminalGrid(view: Pick<HTMLElement, "scrollTop" | "scroll
   return delta < 0 ? view.scrollTop > 1 : delta > 0 && view.scrollTop < view.scrollHeight - view.clientHeight - 1;
 }
 
+// These apps scroll one row per report when the wheel reaches them. Herdr's own history takes three.
+export function oneRowWheel(agent: string | null, appScroll: boolean, alternate: boolean, mouse: GhosttyTerminal["mouseTrackingMode"]): boolean {
+  return appScroll && alternate && mouse !== "none" && (agent === "codex" || agent === "claude" || labelledAgent(agent) === "pi");
+}
+
 /** herdr owns history; the input layer owns encoding mouse reports for applications that use them. */
 export function attachTerminalWheel(term: Pick<GhosttyTerminal, "hasSelection" | "clearSelection" | "modes" | "attachCustomWheelEventHandler">, state: { readonly current: TerminalWheelState }, viewport: WheelViewport): void {
   term.attachCustomWheelEventHandler((event) => {
@@ -41,30 +49,25 @@ export function attachTerminalWheel(term: Pick<GhosttyTerminal, "hasSelection" |
     // Observers pan locally; an interactive mirror can scroll herdr through the API.
     const mirrored = viewport.mirrored();
     if (viewport.adopted() && !mirrored) return false;
-    if (mirrored && event.deltaY === 0) return false;
+    const reading = viewport.readHistory?.();
+    if ((mirrored || reading) && event.deltaY === 0) return false;
+    if (reading && (event.ctrlKey || event.shiftKey)) return false;
     if (term.hasSelection()) term.clearSelection();
     // OmO consumes wheel reports without acting while a question captures mouse input, so the
     // wheel moves herdr's history itself, as far as the reports below would: one three-line step
     // per event whatever its delta, repeated at the chosen speed for a real wheel only.
-    // Mirrors have no mouse-reporting attach stream, so use the same history API.
-    if ((mirrored || state.current.omoQuestion) && !event.ctrlKey && !event.shiftKey) {
+    if ((mirrored || reading || state.current.omoQuestion) && !event.ctrlKey && !event.shiftKey) {
       event.preventDefault();
       if (event.deltaY !== 0) viewport.scroll(-Math.sign(event.deltaY) * HERDR_MOUSE_SCROLL_LINES * (real(event) ? state.current.speed : 1));
       return false;
     }
-    const reporting = term.modes.mouseTrackingMode !== "none";
     // A program that does not report must not receive fallback arrow keys.
-    // Trusted wheels replay at the chosen speed; touch/replays already supply their steps.
-    // A trackpad pinch (Ctrl) keeps its original single-event path and all replayed modifiers.
-    if (reporting && real(event) && event.target && !event.ctrlKey) {
-      for (let sent = 1; sent < state.current.speed; sent += 1) {
-        event.target.dispatchEvent(new WheelEvent("wheel", {
-          bubbles: true, cancelable: true, deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode,
-          clientX: event.clientX, clientY: event.clientY,
-          ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey,
-        }));
-      }
-    }
-    return reporting;
+    const mouse = term.modes.mouseTrackingMode;
+    if (mouse === "none") return false;
+    if (!real(event) || event.ctrlKey) return undefined;
+    return {
+      speed: state.current.speed,
+      maxReports: !event.altKey && viewport.oneRow(mouse) ? HERDR_MOUSE_SCROLL_LINES : 1,
+    };
   });
 }

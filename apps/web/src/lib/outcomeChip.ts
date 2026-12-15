@@ -40,6 +40,12 @@ export function outcomeNote(t: Translate, outcome: CommandOutcome): string | nul
   return t("Not attached, sent as plain text: {skills}", { skills: skills.map((id) => `@${id}`).join(", ") });
 }
 
+/** How the command reached the agent, for the chip's detail; null from a bridge that does not say. */
+export function outcomePath(t: Translate, outcome: CommandOutcome): string | null {
+  if (outcome.path === "live") return t("Sent to the agent directly");
+  return outcome.path === "typed" ? t("Typed into the terminal") : null;
+}
+
 function evidenceWord(t: Translate, kind: OutcomeEvidence): string {
   switch (kind) {
     case "transcript": return t("transcript");
@@ -79,6 +85,7 @@ function turnTime(turn: ConversationTurn): number | null {
 }
 
 export function outcomeRows(turns: readonly ConversationTurn[], outcomes: readonly CommandOutcome[], options: OutcomeRowOptions = {}): OutcomeRow[] {
+  if (outcomes.length === 0) return turns.map((_, index) => ({ kind: "turn", index, outcome: null }));
   const { restored = null, beginningLoaded = false } = options;
   const onTurn = new Map<number, CommandOutcome>();
   const sentBefore: { outcome: CommandOutcome; before: number }[] = [];

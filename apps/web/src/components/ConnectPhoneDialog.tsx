@@ -1,43 +1,34 @@
-import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from "react";
 import { Check, RefreshCw, X } from "lucide-react";
 
-import "./PendingKeys.css";
 import "./ConnectPhoneDialog.css";
 import "./DevicesPanel.css";
+import { segmentedClasses } from "./ui/segmented.ts";
 import { ADDRESS_PC_FAILURES, type AddressPcFailure, type Machine } from "../../../../packages/protocol/machines.ts";
 import type { AddPcPreset } from "../lib/actions.ts";
-import { type AccountProvider, type AccountSession } from "../lib/account/store.ts";
-import { pcAccountStatus, type PcAccountStatus } from "../lib/account/join.ts";
-import { cancelPcMove, MOVE_STATUS_MS, moveFromGoneAccount, moveThisPc, pcMoveStatus } from "../lib/account/movePc.ts";
+import { type AccountProvider } from "../../../../packages/account/store.ts";
+import { type PcAccountStatus } from "../lib/account/join.ts";
 import type { AddConnectionTab } from "../lib/addConnectionRequest.ts";
 import { ACCOUNT_QR_WATCH_EVENT, accountQrNoticeWaiting } from "../lib/accountQrWatch.ts";
-import { addAddressPc, ApiError, fetchRemoteAccess, findSshCandidates, findTailnetPcs, openTailscaleApp, serveOnTailscale, type SshCandidate } from "../lib/api.ts";
-import { apiFetch } from "../lib/api-request-id.ts";
+import { addAddressPc, fetchRemoteAccess, findSshCandidates, findTailnetPcs, openTailscaleApp, serveOnTailscale } from "../lib/api.ts";
+import { ApiError, type SshCandidate } from "@ovis/sdk/host";
 import { useT } from "../lib/i18n.ts";
 import { tailscalePlan, type PhonePlan } from "../lib/phone.ts";
 import { reachablePcs, reachableState, savedAt, type ReachableFacts, type ReachablePc, type ReachableState } from "../lib/reachablePcs.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import { usePhoneSheetBack } from "../lib/sheetHistory.ts";
-import { useSheetSwipe } from "../lib/sheets.ts";
-import { nativeModalOver, useFocusTrap } from "../lib/useFocusTrap.ts";
 import { inRelayShell, type RelayState } from "../lib/useRelay.ts";
-import type { AccountMoveAnswer, AccountMoveStatus, PortalStatus, RemoteAccess } from "../../../../packages/protocol/protocol.ts";
+import type { PortalStatus, RemoteAccess } from "../../../../packages/protocol/protocol.ts";
 import { CommandToCopy } from "./CommandToCopy.tsx";
-import { PROVIDER_NAMES } from "./AccountPcs.tsx";
-import { OtherAccountNotice, type OtherAccount } from "./OtherAccountNotice.tsx";
-import { AddThisPc, type SignedInHere } from "./AddThisPc.tsx";
-import { useSignInAgainHere } from "./useSignInAgainHere.ts";
+import { RelayTab, type RelayAccount } from "./ConnectPhoneRelayTab.tsx";
 import { PhonePanel } from "./PhonePanel.tsx";
-import { failureText, statusText } from "./RelayPanel.tsx";
-import { RelaySignIn } from "./RelaySignIn.tsx";
 import { atDots } from "./RelayAddPc.tsx";
-import { SettingsQuery, Toggle } from "./SettingsControls.tsx";
+import { SettingsQuery } from "./SettingsControls.tsx";
 import { PortalPanel } from "./PortalPanel.tsx";
 import { usePortal } from "../lib/portal.ts";
 import { ExternalLink } from "../lib/externalLink.ts";
-import { TOUCH_QUERY, type SharedCode, RelayRoute, CodeRoute } from "./ConnectPhoneParts.tsx";
-import { AccountQr } from "./ConnectPhoneAccountQr.tsx";
+import { TOUCH_QUERY, type SharedCode, CodeRoute } from "./ConnectPhoneParts.tsx";
+import { UiDialog, UiDialogBody, UiDialogHeader } from "./ui/Dialog.tsx";
 
 /**
  * The ways to connect are the tabs (the relay, Tailscale, a typed address): each adds a PC its own way. What a phone
@@ -66,8 +57,6 @@ export const relayOffered = (relay: RelayState): boolean => !relay.unsupported &
  */
 export const relayPending = (relay: RelayState): boolean => !relay.unsupported && relay.status === null && !relay.readFailed && !inRelayShell();
 
-const relayOn = (relay: RelayState): boolean => relay.status !== null && relay.status.blocked === null && relay.status.phase !== "off";
-
 /**
  * The relay's tab is the owner's on a direct page of a PC that has the relay; Tailscale and SSH (an SSH login, or another
  * PC's Ovis by its https address) add a PC from here, the owner's on a page of this PC (not the hosted shell, not a
@@ -87,16 +76,6 @@ export function openingTab({ tabs, noticeWaiting, hasAccount, asked = null }: { 
   if (asked !== null && tabs.includes(asked)) return asked;
   if (noticeWaiting && hasAccount && tabs.includes("relay")) return "relay";
   return tabs.find((way) => way !== "relay" || hasAccount) ?? tabs[0] ?? null;
-}
-
-export interface RelayAccount {
-  service: string;
-  onOpen: () => void;
-  /** `home`: the sign-in is to the account this PC is already in, with its relay on, so nothing is left to do here
-   * (closedBySignIn); with the relay off the tab stays, with the relay's switch */
-  onSignedIn: (home: boolean) => void;
-  /** this PC's step-2 switch, as Settings reads it: only then does Add this PC try the one press */
-  opensAll?: () => boolean;
 }
 
 /**
@@ -157,21 +136,7 @@ export interface ConnectPhoneDialogProps {
 export function ConnectPhoneDialog({ asked = null, plan: givenPlan, tailscale: givenTailscale = givenPlan, platform: givenPlatform, pairUrl, relay, readOnly, closesGate, canPair, signedIn, accountId = null, provider = null, joinBySignIn, account, onAddPc, machines, onConnectMachine, addsOverSsh = false, accountPcs, pcAddFromAccount, onAccountSetup, onPairingHeld, onRevokedAll, onClose }: ConnectPhoneDialogProps) {
   const t = useT();
   const id = useId();
-  const surface = useFocusTrap<HTMLDivElement>(true);
-  useSheetSwipe(surface, onClose);
   usePhoneSheetBack(() => { onClose(); }, true, true);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (surface.current === null) return;
-      if (event.key !== "Escape" || event.isComposing || nativeModalOver(surface.current)) return;
-      if (document.querySelector('[role="alertdialog"]') !== null) return;
-      event.stopPropagation();
-      event.preventDefault();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, surface]);
 
   const phone = useMediaQuery(PHONE_QUERY);
   const touch = useMediaQuery(TOUCH_QUERY);
@@ -213,40 +178,46 @@ export function ConnectPhoneDialog({ asked = null, plan: givenPlan, tailscale: g
   const pairByCode = local.code && <PairByCode shared={sharedCode} phone={phone} />;
   useTailscaleWatch(!waiting && ((tab === "tailscale" && tailnetStep !== null) || (tab === null && local.tailscaleStep !== null)), setFresh);
 
-  return createPortal(
+  return (
     <SettingsQuery.Provider value={[]}>
-    <div className="modal-scrim" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div ref={surface} className="modal connect-phone-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} tabIndex={-1}>
-        <header className="modal-header">
-          <h1 className="modal-title" id={`${id}-title`} tabIndex={-1}>{t("Add a connection")}</h1>
+      <UiDialog
+        open
+        onClose={onClose}
+        manageBack={false}
+        zIndex="z-[calc(var(--z-modal)+3)]"
+        aria-labelledby={`${id}-title`}
+        className="connect-phone-dialog w-[min(100%,520px)] max-[640px]:w-full min-[641px]:max-h-[min(calc(100dvh-2*var(--space-4)),var(--dialog-max-h))] focus:outline-none"
+      >
+        <UiDialogHeader>
+          <h1 className="modal-title m-0 flex-1 text-lg font-semibold text-text-strong" id={`${id}-title`} tabIndex={-1}>{t("Add a connection")}</h1>
           <button type="button" className="icon-button" aria-label={t("Close")} onClick={onClose}><X aria-hidden="true" /></button>
-        </header>
+        </UiDialogHeader>
         {/* the tabs stay put above the body, which scrolls: a long tab (many PCs) never takes them out of reach */}
         {tabs.length > 0 && (
-          <div className="connect-tabs-bar">
-            <div className="segmented connect-tabs" role="group" aria-label={t("How to connect")}>
+          <div className="connect-tabs-bar flex flex-col flex-none pt-4 px-5 pb-0">
+            <div className={segmentedClasses("connect-tabs self-stretch min-w-0 [&>button]:flex-1")} role="group" aria-label={t("How to connect")}>
               {tabs.map((way) => <button key={way} type="button" aria-pressed={tab === way} data-tab={way} onClick={() => setChosen(way)}>{label[way]}</button>)}
             </div>
           </div>
         )}
-        <div className="modal-body connect-phone-body">
+        <UiDialogBody className="connect-phone-body flex flex-col gap-4 overflow-y-auto [&>*]:shrink-0">
           {waiting && <p className="settings-hint" role="status" data-testid="connect-pending">{t("Loading…")}</p>}
           {tab === null && !waiting && <LocalWay pairUrl={pairUrl} readOnly={readOnly} local={local} phone={phone} platform={platform} onAccess={setFresh} />}
           {opened.current.has("tailscale") && tabs.includes("tailscale") && (
-            <div className="connect-tab" data-tab-panel="tailscale" hidden={tab !== "tailscale"}>
-              {tailnetStep !== null && <div className="connect-tailscale-step" data-tailscale={tailnetStep.kind}><TailscaleStep step={tailnetStep} platform={platform} onAccess={setFresh} /></div>}
+            <div className="connect-tab flex flex-col gap-3 min-w-0 [&_p]:m-0 [&[hidden]]:hidden" data-tab-panel="tailscale" hidden={tab !== "tailscale"}>
+              {tailnetStep !== null && <div className="connect-tailscale-step flex flex-col gap-2 pb-3 border-b border-border" data-tailscale={tailnetStep.kind}><TailscaleStep step={tailnetStep} platform={platform} onAccess={setFresh} /></div>}
               <TailscaleTab found={found} onAddPc={onAddPc!} />
             </div>
           )}
           {opened.current.has("ssh") && tabs.includes("ssh") && (
-            <div className="connect-tab" data-tab-panel="ssh" hidden={tab !== "ssh"}>
+            <div className="connect-tab flex flex-col gap-3 min-w-0 [&_p]:m-0 [&[hidden]]:hidden" data-tab-panel="ssh" hidden={tab !== "ssh"}>
               <SshTab found={found} machines={machines} onAddPc={onAddPc!} onConnectMachine={onConnectMachine} />
               {codeTab === "ssh" && pairByCode}
               {portal?.supported === true && <PortalRow readOnly={readOnly} status={portal} />}
             </div>
           )}
           {opened.current.has("relay") && tabs.includes("relay") && (
-            <div className="connect-tab" data-tab-panel="relay" hidden={tab !== "relay"}>
+            <div className="connect-tab flex flex-col gap-3 min-w-0 [&_p]:m-0 [&[hidden]]:hidden" data-tab-panel="relay" hidden={tab !== "relay"}>
               <RelayTab relay={relay} closesGate={closesGate} signedIn={signedIn} accountId={accountId} provider={provider} joinBySignIn={joinBySignIn} account={account} phone={phone}
                 pcAddFromAccount={pcAddFromAccount} onAccountSetup={onAccountSetup}
                 active={tab === "relay"} onPairingHeld={onPairingHeld} onRevokedAll={onRevokedAll} machines={machines} onConnectMachine={onConnectMachine} addsOverSsh={addsOverSsh && tabs.includes("tailscale")} pairShared={sharedCode} />
@@ -254,11 +225,9 @@ export function ConnectPhoneDialog({ asked = null, plan: givenPlan, tailscale: g
               {addsOverSsh && tabs.includes("tailscale") && <ReachablePcList found={found} accountPcs={inAccount} onAddPc={onAddPc!} />}
             </div>
           )}
-        </div>
-      </div>
-    </div>
-    </SettingsQuery.Provider>,
-    document.body,
+        </UiDialogBody>
+      </UiDialog>
+    </SettingsQuery.Provider>
   );
 }
 
@@ -325,7 +294,7 @@ function FoundPcsTrouble({ failed, withheld, retry }: { failed: boolean; withhel
   return (
     <>
       {failed && (
-        <div className="connect-found-failed" role="alert">
+        <div className="connect-found-failed flex items-center gap-2" role="alert">
           <p className="settings-hint">{t("The PCs this PC knows could not be read.")}</p>
           <button type="button" className="btn" onClick={retry}><RefreshCw aria-hidden="true" />{t("Try again")}</button>
         </div>
@@ -348,17 +317,17 @@ export function TailscaleTab({ found: { rows, unread, failed, withheld, rowState
       <p className="settings-description">{t("The PCs of this Tailscale login. Connect goes over SSH, with nothing to install there.")}</p>
       {pcs === null ? <p className="settings-hint" role="status">{t("Looking for PCs…")}</p>
         : pcs.length > 0 ? (
-          <div className="connect-found">
-            <ul className="connect-found-list connect-reach-list">
+          <div className="connect-found flex flex-col gap-2">
+            <ul className="connect-found-list connect-reach-list flex flex-col m-0 p-0 list-none">
               {pcs.map((pc) => {
                 const state = rowState(pc);
                 return (
-                  <li key={pc.key} className="connect-found-row">
-                    <span className="connect-found-name">{pc.name}</span>
-                    <span className="connect-found-detail">{atDots(pc.address)}</span>
-                    {state === "added" ? <span className="connect-found-added"><Check aria-hidden="true" />{t("Added")}</span>
-                      : state === "outdated" ? <span className="settings-hint">{t("Update Ovis on that PC to 0.5 first.")}</span>
-                      : <button type="button" className="btn" disabled={state === "waiting"} aria-label={`${t("Connect")} ${pc.name}`} onClick={() => onAddPc({ destination: pc.destination, name: pc.name })}>{t("Connect")}</button>}
+                  <li key={pc.key} className="connect-found-row grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 min-h-[var(--row-h)] py-2">
+                    <span className="connect-found-name col-start-1 row-start-1 min-w-0 text-text-strong font-medium [overflow-wrap:anywhere]">{pc.name}</span>
+                    <span className="connect-found-detail col-span-2 row-start-2 min-w-0 text-text-dim text-sm overflow-visible [text-overflow:clip] whitespace-normal break-words">{atDots(pc.address)}</span>
+                    {state === "added" ? <span className="connect-found-added col-start-2 row-start-1 justify-self-end ms-0 inline-flex flex-none items-center gap-1 text-status-done text-sm [&_svg]:w-[14px] [&_svg]:h-[14px]"><Check aria-hidden="true" />{t("Added")}</span>
+                      : state === "outdated" ? <span className="settings-hint col-start-2 row-start-1 justify-self-end ms-0 max-w-[16em] text-end">{t("Update Ovis on that PC to 0.5 first.")}</span>
+                      : <button type="button" className="btn col-start-2 row-start-1 justify-self-end ms-0" disabled={state === "waiting"} aria-label={`${t("Connect")} ${pc.name}`} onClick={() => onAddPc({ destination: pc.destination, name: pc.name })}>{t("Connect")}</button>}
                   </li>
                 );
               })}
@@ -394,32 +363,32 @@ export function ReachablePcList({ found: { rows, failed, withheld, rowState, sav
     onAddPc({ destination: host });
   };
   return (
-    <section className="connect-reachable">
+    <section className="connect-reachable flex flex-col gap-3 pt-3 border-t border-border">
       <p className="settings-description">{t("Other PCs this PC can reach. Add goes in over SSH, installs Ovis there if it is missing, and adds it to your account.")}</p>
       {rows === null ? <p className="settings-hint" role="status">{t("Looking for PCs…")}</p>
         : rows.length > 0 && (
-          <ul className="connect-found-list connect-reach-list">
+          <ul className="connect-found-list connect-reach-list flex flex-col m-0 p-0 list-none">
             {rows.map((pc) => {
               const state = rowState(pc, accountPcs);
               // a PC saved here that is not in the account is added on that same PC, never as a second one
               const here = state === "open" ? saved(pc) : undefined;
               return (
-                <li key={pc.key} className="connect-found-row" data-reachable-state={state}>
-                  <span className="connect-found-name">{pc.name}</span>
-                  <span className="connect-found-detail">{way[pc.way]} · {atDots(pc.address)}</span>
-                  {state === "in-account" ? <span className="connect-found-added"><Check aria-hidden="true" />{t("In your account")}</span>
-                    : state === "added" ? <span className="connect-found-added"><Check aria-hidden="true" />{t("Added")}</span>
-                    : state === "outdated" ? <span className="settings-hint">{t("Update Ovis on that PC to 0.5 first.")}</span>
-                    : <button type="button" className="btn" disabled={state === "waiting"} aria-label={`${t("Add")} ${pc.name}`} onClick={() => onAddPc({ destination: pc.destination, name: pc.name, ...(here === undefined ? {} : { machine_id: here.id }) })}>{t("Add")}</button>}
+                <li key={pc.key} className="connect-found-row grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 min-h-[var(--row-h)] py-2" data-reachable-state={state}>
+                  <span className="connect-found-name col-start-1 row-start-1 min-w-0 text-text-strong font-medium [overflow-wrap:anywhere]">{pc.name}</span>
+                  <span className="connect-found-detail col-span-2 row-start-2 min-w-0 text-text-dim text-sm overflow-visible [text-overflow:clip] whitespace-normal break-words">{way[pc.way]} · {atDots(pc.address)}</span>
+                  {state === "in-account" ? <span className="connect-found-added col-start-2 row-start-1 justify-self-end ms-0 inline-flex flex-none items-center gap-1 text-status-done text-sm [&_svg]:w-[14px] [&_svg]:h-[14px]"><Check aria-hidden="true" />{t("In your account")}</span>
+                    : state === "added" ? <span className="connect-found-added col-start-2 row-start-1 justify-self-end ms-0 inline-flex flex-none items-center gap-1 text-status-done text-sm [&_svg]:w-[14px] [&_svg]:h-[14px]"><Check aria-hidden="true" />{t("Added")}</span>
+                    : state === "outdated" ? <span className="settings-hint col-start-2 row-start-1 justify-self-end ms-0 max-w-[16em] text-end">{t("Update Ovis on that PC to 0.5 first.")}</span>
+                    : <button type="button" className="btn col-start-2 row-start-1 justify-self-end ms-0" disabled={state === "waiting"} aria-label={`${t("Add")} ${pc.name}`} onClick={() => onAddPc({ destination: pc.destination, name: pc.name, ...(here === undefined ? {} : { machine_id: here.id }) })}>{t("Add")}</button>}
                 </li>
               );
             })}
           </ul>
         )}
       <FoundPcsTrouble failed={failed} withheld={withheld} retry={retry} />
-      <form className="connect-ssh-form" onSubmit={add}>
+      <form className="connect-ssh-form flex flex-col gap-2" onSubmit={add}>
         <label className="settings-label" htmlFor={`${id}-host`}>{t("A PC not in the list")}</label>
-        <div className="connect-ssh-field">
+        <div className="connect-ssh-field flex gap-2 [&>.input]:flex-1 [&>.input]:min-w-0">
           <input id={`${id}-host`} className="input" type="text" value={typed} placeholder="user@host" autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-invalid={notSsh || undefined} aria-describedby={notSsh ? `${id}-not-ssh` : undefined} onChange={(event) => { setNotSsh(false); setTyped(event.target.value); }} />
           <button type="submit" className="btn" disabled={host === ""}>{t("Add")}</button>
         </div>
@@ -467,15 +436,15 @@ function TypedPcForm({ onAddPc, onConnectMachine }: { onAddPc: (preset?: AddPcPr
   };
   return (
     <>
-      <form className="connect-ssh-form" onSubmit={add}>
+      <form className="connect-ssh-form flex flex-col gap-2" onSubmit={add}>
         <label className="settings-label" htmlFor={`${id}-address`}>{t("Add another PC from this one")}</label>
-        <div className="connect-ssh-field">
+        <div className="connect-ssh-field flex gap-2 [&>.input]:flex-1 [&>.input]:min-w-0">
           <input id={`${id}-address`} className="input" type="text" value={typed} placeholder="user@host" autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-describedby={address === "" ? undefined : `${id}-kind`} onChange={(event) => setTyped(event.target.value)} />
           <button type="submit" className="btn" disabled={address === ""}>{t("Connect")}</button>
         </div>
         {address !== "" && !OVIS_ADDRESS.test(address) && <p className="settings-hint" id={`${id}-kind`} role="status" data-address-kind="ssh">{t("An SSH address: Connect checks that PC's fingerprint first.")}</p>}
       </form>
-      <button type="button" className="connect-address-link" aria-expanded={byAddress !== null} aria-controls={`${id}-by-address`} onClick={() => setByAddress((open) => open === null ? "" : null)}>{t("Add by address")}</button>
+      <button type="button" className="connect-address-link self-start min-h-[var(--touch-target)] p-0 bg-transparent border-0 text-sm text-text-dim underline [text-underline-offset:0.15em] cursor-pointer hover:text-text-strong" aria-expanded={byAddress !== null} aria-controls={`${id}-by-address`} onClick={() => setByAddress((open) => open === null ? "" : null)}>{t("Add by address")}</button>
       {byAddress !== null && <AddressPcForm key={byAddress} id={`${id}-by-address`} initial={byAddress} onConnectMachine={onConnectMachine} />}
     </>
   );
@@ -495,12 +464,12 @@ export function SshTab({ found: { found, stateOf }, machines, onAddPc, onConnect
     <>
       <TypedPcForm onAddPc={onAddPc} onConnectMachine={onConnectMachine} />
       {(saved.length > 0 || hosts.length > 0) && (
-        <section className="connect-picks" aria-label="ssh config">
+        <section className="connect-picks flex flex-col gap-2" aria-label="ssh config">
           <p className="settings-label">ssh config</p>
-          <div className="connect-picks-list">
+          <div className="connect-picks-list flex flex-wrap gap-2">
             {saved.map((machine) => <button key={`herdr:${machine.id}`} type="button" className="btn" title={machine.target?.destination} onClick={() => onConnectMachine(machine)}>{machine.name}</button>)}
             {hosts.map(({ pc, state }) => state === "added"
-              ? <span key={pc.destination} className="connect-found-added" data-pick-state={state}><Check aria-hidden="true" />{pc.name} · {t("Added")}</span>
+              ? <span key={pc.destination} className="connect-found-added inline-flex flex-none items-center gap-1 text-status-done text-sm [&_svg]:w-[14px] [&_svg]:h-[14px]" data-pick-state={state}><Check aria-hidden="true" />{pc.name} · {t("Added")}</span>
               : <button key={pc.destination} type="button" className="btn" disabled={state !== "open"} data-pick-state={state} title={pc.detail ?? undefined}
                   onClick={() => onAddPc({ destination: pc.destination, name: pc.name })}>{pc.name}</button>)}
           </div>
@@ -547,7 +516,7 @@ function AddressPcForm({ id, initial, onConnectMachine }: { id: string; initial:
       .finally(() => { pairing.current = false; setAdding(false); });
   };
   return (
-    <form id={id} className="connect-ssh-form connect-address-form" onSubmit={add}>
+    <form id={id} className="connect-ssh-form connect-address-form flex flex-col gap-2" onSubmit={add}>
       <label className="settings-label" htmlFor={`${id}-input`}>{t("PC address")}</label>
       <input id={`${id}-input`} className="input" type="url" inputMode="url" value={typed} placeholder="https://my-pc.example.com" autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off" autoFocus onChange={(event) => {
         // a code typed for one PC is never sent to another
@@ -557,7 +526,7 @@ function AddressPcForm({ id, initial, onConnectMachine }: { id: string; initial:
         setTyped(event.target.value);
       }} />
       <label className="settings-label" htmlFor={`${id}-code`}>{t("Pairing code")}</label>
-      <div className="connect-ssh-field">
+      <div className="connect-ssh-field flex gap-2 [&>.input]:flex-1 [&>.input]:min-w-0">
         <input ref={codeRef} id={`${id}-code`} className="input connect-address-code" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={7} placeholder="000000" required pattern="\d{3} ?\d{3}" spellCheck={false} disabled={adding || !secretAllowed} />
         <button type="submit" className="btn" disabled={address === "" || adding || !secretAllowed}>{t("Connect")}</button>
       </div>
@@ -603,7 +572,7 @@ export function localWays({ plan, readOnly, canPair, portal }: { plan: PhonePlan
 function PairByCode({ shared, phone }: { shared: MutableRefObject<SharedCode>; phone: boolean }) {
   const t = useT();
   return (
-    <section className="connect-section" aria-label={t("Pair with a code")} data-testid="pair-with-code">
+    <section className="connect-section flex flex-col gap-2 [.connect-section+&]:pt-3 [.connect-section+&]:border-t [.connect-section+&]:border-border" aria-label={t("Pair with a code")} data-testid="pair-with-code">
       <p className="settings-label">{t("Pair with a code")}</p>
       <CodeRoute pairUrl={null} startAtOnce={false} shared={shared} phone={phone} compact />
     </section>
@@ -627,20 +596,20 @@ function PortalRow({ readOnly, status }: { readOnly: boolean; status: PortalStat
       ? [status.version === null ? t("Portal is not installed on this PC.") : t("Update Portal on this PC to {version} or later.", { version: status.min_version }), t("How to install")]
       : [status.blocked === "serve_only" ? t("Portal is off while only tailscale serve may reach this PC.") : t("Portal needs an access token on this PC."), t("How to set up")];
     return (
-      <section className="connect-section connect-portal" aria-label="Portal" data-testid="portal-row">
-        <div className="connect-portal-row">
+      <section className="connect-section connect-portal flex flex-col gap-2 pt-3 border-t border-border" aria-label="Portal" data-testid="portal-row">
+        <div className="connect-portal-row flex items-center gap-2 min-w-0">
           <span className="settings-label">Portal</span>
-          <span className="settings-hint connect-portal-state">{line}</span>
+          <span className="settings-hint connect-portal-state flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{line}</span>
           <ExternalLink kind="link" className="settings-link connect-portal-help" href={PORTAL_HELP}>{link}</ExternalLink>
         </div>
       </section>
     );
   }
   return (
-    <section className="connect-section connect-portal" aria-label="Portal" data-testid="portal-row">
-      <div className="connect-portal-row">
+    <section className="connect-section connect-portal flex flex-col gap-2 pt-3 border-t border-border" aria-label="Portal" data-testid="portal-row">
+      <div className="connect-portal-row flex items-center gap-2 min-w-0">
         <span className="settings-label">Portal</span>
-        <span className="settings-hint connect-portal-state">{status.url ?? (status.phase === "idle" ? t("Not running") : t("Starting…"))}</span>
+        <span className="settings-hint connect-portal-state flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{status.url ?? (status.phase === "idle" ? t("Not running") : t("Starting…"))}</span>
         <button type="button" className="btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen((shown) => !shown)}>{t("Settings")}</button>
       </div>
       {open && <div id={id}><PortalPanel readOnly={readOnly} /></div>}
@@ -654,22 +623,23 @@ function LocalWay({ pairUrl, readOnly, local, phone, platform, onAccess }: { pai
   if (!local.any) return <p className="settings-description">{t("Open Ovis on the PC itself to add a connection.")}</p>;
   // the hosted shell's page is no address of this PC: its code is typed, as before
   const codeUrl = inRelayShell() ? null : pairUrl;
+  const sectionClass = "connect-section flex flex-col gap-2 [.connect-section+&]:pt-3 [.connect-section+&]:border-t [.connect-section+&]:border-border";
   return (
     <>
       {local.address !== null && (
-        <section className="connect-section" aria-label="Tailscale">
+        <section className={sectionClass} aria-label="Tailscale">
           <p className="settings-label">Tailscale</p>
           <PhonePanel url={local.address} phone={phone} />
         </section>
       )}
       {local.tailscaleStep !== null && (
-        <section className="connect-section" aria-label="Tailscale" data-tailscale={local.tailscaleStep.kind}>
+        <section className={sectionClass} aria-label="Tailscale" data-tailscale={local.tailscaleStep.kind}>
           <p className="settings-label">Tailscale</p>
           <TailscaleStep step={local.tailscaleStep} platform={platform} onAccess={onAccess} />
         </section>
       )}
       {local.code && (
-        <section className="connect-section" aria-label={t("Pairing code")}>
+        <section className={sectionClass} aria-label={t("Pairing code")}>
           <p className="settings-label">{t("Pairing code")}</p>
           {codeUrl === null && <p className="settings-description">{t("Type it on the other device where it opens this PC's Ovis: at its Portal address, through a proxy, or from another PC adding this one by its address.")}</p>}
           {/* the hosted shell makes its code on a press: opening the sheet there asks the PC for nothing */}
@@ -677,7 +647,7 @@ function LocalWay({ pairUrl, readOnly, local, phone, platform, onAccess }: { pai
         </section>
       )}
       {local.portal && (
-        <section className="connect-section" aria-label="Portal">
+        <section className={sectionClass} aria-label="Portal">
           {/* the hosted shell is no local window of this PC: its Portal controls stay read-only there */}
           <PortalPanel readOnly={readOnly || inRelayShell()} />
         </section>
@@ -718,7 +688,7 @@ function TailscaleStep({ step, platform, onAccess }: { step: NonNullable<LocalWa
   if (step.kind === "missing") return (
     <>
       <p className="settings-description">{t("Tailscale isn't installed.")}</p>
-      <div className="phone-actions"><ExternalLink kind="link" className="btn" href={TAILSCALE_DOWNLOADS[platform ?? ""] ?? TAILSCALE_DOWNLOAD}>{t("Get Tailscale")}</ExternalLink></div>
+      <div className="phone-actions flex gap-2"><ExternalLink kind="link" className="btn" href={TAILSCALE_DOWNLOADS[platform ?? ""] ?? TAILSCALE_DOWNLOAD}>{t("Get Tailscale")}</ExternalLink></div>
     </>
   );
   if (step.kind === "stopped") {
@@ -730,7 +700,7 @@ function TailscaleStep({ step, platform, onAccess }: { step: NonNullable<LocalWa
     return (
       <>
         <p className="settings-description">{t("Tailscale on this PC is off or not signed in.")}</p>
-        <div className="phone-actions"><button type="button" className="btn" disabled={busy} onClick={open}>{t("Open Tailscale")}</button></div>
+        <div className="phone-actions flex gap-2"><button type="button" className="btn" disabled={busy} onClick={open}>{t("Open Tailscale")}</button></div>
       </>
     );
   }
@@ -746,7 +716,7 @@ function TailscaleStep({ step, platform, onAccess }: { step: NonNullable<LocalWa
   return (
     <>
       <p className="settings-description">{t("Tailscale is on, but Ovis is not open at a Tailscale address yet.")}</p>
-      <div className="phone-actions">
+      <div className="phone-actions flex gap-2">
         <button type="button" className="btn" disabled={busy} aria-busy={busy} onClick={serve}>{busy ? t("Opening…") : t("Open with Tailscale")}</button>
       </div>
       {/* this PC's Tailscale login is not known: no serve, and no command that would serve it anyway */}
@@ -766,263 +736,3 @@ function TailscaleStep({ step, platform, onAccess }: { step: NonNullable<LocalWa
     </>
   );
 }
-
-/**
- * The move a PC whose account no longer exists makes by itself, into the account its own window is signed in to: the
- * rule and the move are moveFromGoneAccount's, which the window's own look runs too (useOwnWindowPrompts.ts). Null
- * where it moved nothing and the PC is not in `into`.
- */
-async function moveByItself(into: string): Promise<AccountMoveAnswer | null> {
-  // a signal of its own, never the dialog's: that look may have joined this very move, which a closed dialog must not end
-  const answer = await moveFromGoneAccount(new AbortController().signal);
-  if (answer !== null) return answer;
-  // it did not apply: that look may have moved the PC meanwhile
-  return (await pcAccountStatus(apiFetch)).account === into ? { state: "moved", account: into } : null;
-}
-
-/**
- * The Ovis relay, the owner's on a direct page. With an account, either state ends in AccountQr: the relay's QR code
- * behind a press for a PC in no account, and for a PC that is in one a QR code that opens this PC's page in the Ovis
- * app, which signs in to that account and joins it there (no code, key or token in it).
- */
-export function RelayTab({ relay, closesGate, signedIn, accountId = null, provider = null, joinBySignIn, account, phone, active = true, onPairingHeld, onRevokedAll, machines = [], onConnectMachine, pcAddFromAccount, onAccountSetup, addsOverSsh = false, pairShared }: {
-  pcAddFromAccount?: PcAccountStatus["pcAddFromAccount"]; onAccountSetup?: (() => void) | undefined;
-  /** this PC's own window, signed in to the account this PC is in (ConnectPhoneDialog `addsOverSsh`): the top pairs from here too (AccountQr `pairHere`) */
-  addsOverSsh?: boolean;
-  /** the dialog's one six-digit code, which that top's Pair with a code shares */
-  pairShared?: MutableRefObject<SharedCode>;
-  relay: RelayState; closesGate: boolean; signedIn: boolean; joinBySignIn: boolean; account: RelayAccount | null; phone: boolean;
-  accountId?: string | null;
-  provider?: AccountProvider | null;
-  active?: boolean;
-  onPairingHeld?: (held: boolean) => void;
-  onRevokedAll?: () => void;
-  machines?: readonly Machine[]; onConnectMachine?: (machine: Machine) => void;
-}) {
-  const t = useT();
-  // signed in to the PC's own account, the tab is the signed-in line and the phone's QR code (the account's PCs are in
-  // the sidebar); signed in to another, the prompt opens the account. A window signed out of a PC in an account gets the sign-in alone (below), not this prompt beside it
-  const accountAdd = pcAddFromAccount === true && onConnectMachine && !(signedIn && joinBySignIn) ? (
-      <div className="connect-found" data-testid="pc-add-source-bound">
-        <p className="settings-hint">{t("This PC is in an account. Add PCs from your account.")}</p>
-        <button type="button" className="btn btn-secondary" onClick={() => { (onAccountSetup ?? account?.onOpen)?.(); }}>{t("Add from account")}</button>
-      </div>
-  ) : null;
-  const [switchError, setSwitchError] = useState<string | null>(null);
-  const [signedInProvider, setSignedInProvider] = useState<AccountSession["provider"] | null>(null);
-  const [pcAccount, setPcAccount] = useState<string | null | undefined>(undefined);
-  // signed in to another account than the one this PC is in
-  const elsewhere = signedIn && accountId !== null && typeof pcAccount === "string" && pcAccount !== accountId ? pcAccount : null;
-  // what this PC last said of the account it is in: how its owner signed in to it, and whether it still exists
-  const [pcSaid, setPcSaid] = useState<{ readonly account: string | null; readonly provider: AccountProvider | null; readonly gone: boolean } | null>(null);
-  const onPcStatus = useCallback((status: PcAccountStatus) => { setPcSaid({ account: status.account, provider: status.provider ?? null, gone: status.accountGone === true }); }, []);
-  const other = elsewhere !== null && pcSaid?.account === elsewhere ? pcSaid : null;
-  const signInView = useRef<HTMLDivElement>(null);
-  /** the sign-in that just finished on this tab, handed once to Add this PC below, which offers its one press at once */
-  const signedInHere = useRef<SignedInHere | null>(null);
-  const takeSignedInHere = useCallback((): SignedInHere | null => { const fresh = signedInHere.current; signedInHere.current = null; return fresh; }, []);
-  // a sheet opened already signed in gets the same next step as one signed in just now: the relay's own button when it is off
-  const mineNow = signedIn ? accountId : null;
-  const takeSignedInNow = useCallback((): SignedInHere | null => takeSignedInHere() ?? (mineNow === null ? null : { account: mineNow, adds: false }), [takeSignedInHere, mineNow]);
-  /** signed in, the tab has no sign-in of its own: Add this PC's one sign-in again is this page's own */
-  const signInAgain = useSignInAgainHere();
-  const moveEnabled = signInAgain !== undefined && account?.opensAll?.() === true;
-  const [switchSignIn, setSwitchSignIn] = useState<string | null>(null);
-  const [moveTo, setMoveTo] = useState<string | null>(null);
-  /** Move this PC to this account was pressed for the move under way: it keeps its button and its Cancel, where one this PC makes or takes up by itself is only said */
-  const [pressed, setPressed] = useState(false);
-  const [moveAnswer, setMoveAnswer] = useState<AccountMoveAnswer | "failed" | null>(null);
-  const moveRequest = useRef<AbortController | null>(null);
-  /** the destination of a move the PC answered pending: it finishes that by itself, and this tab reads until it has */
-  const [settling, setSettling] = useState<string | null>(null);
-  const [settleReads, setSettleReads] = useState(0);
-  const acceptMove = useCallback((answer: AccountMoveAnswer, into?: string) => {
-    setMoveAnswer(answer);
-    setSettling(answer.state === "pending" && into !== undefined ? into : null);
-    if (answer.state === "moved") setPcAccount(answer.account);
-  }, []);
-  useEffect(() => {
-    if (settling === null) return;
-    const read = new AbortController();
-    const timer = setTimeout(() => {
-      void pcMoveStatus(read.signal).then(({ into, aborted }) => {
-        if (read.signal.aborted) return;
-        if (into === settling) setSettleReads((reads) => reads + 1);
-        else if (into === null && aborted?.account === settling) acceptMove(aborted);
-        else if (into !== null) setSettling(null);
-        // the journal went with no notice of giving up: moved only if the PC is in the destination now
-        else return pcAccountStatus(apiFetch).then(({ account: now }) => {
-          if (read.signal.aborted) return;
-          if (now === settling) acceptMove({ state: "moved", account: settling });
-          else { setSettling(null); setMoveAnswer(null); setPcAccount(now); }
-        });
-      }).catch(() => { if (!read.signal.aborted) setSettleReads((reads) => reads + 1); });
-    }, MOVE_STATUS_MS);
-    return () => { read.abort(); clearTimeout(timer); };
-  }, [settling, settleReads, acceptMove]);
-  /** One move at a time into `into`, and its answer taken: a pressed one (`byPress`), one this PC began, or the one it makes by itself (null: that moved nothing). */
-  const runMove = useCallback((into: string, byPress: boolean, move: (signal: AbortSignal) => Promise<AccountMoveAnswer | null>) => {
-    if (moveRequest.current !== null) return;
-    const run = new AbortController();
-    moveRequest.current = run;
-    setMoveTo(into);
-    setPressed(byPress);
-    setMoveAnswer(null);
-    void move(run.signal).then((answer) => {
-      if (run.signal.aborted) return;
-      // the move this PC makes by itself did not apply, and the PC is still where it was: Move this PC is there to press
-      if (answer === null) setMoveAnswer("failed");
-      else acceptMove(answer, into);
-    }, (error: unknown) => {
-      if (run.signal.aborted) return;
-      console.warn("Ovis: the PC move could not finish", error instanceof Error ? error.name : error);
-      setMoveAnswer("failed");
-    }).finally(() => {
-      if (moveRequest.current === run) { moveRequest.current = null; setMoveTo(null); }
-    });
-  }, [acceptMove]);
-  const startMove = useCallback((into: string, resuming: boolean) => runMove(into, !resuming, (signal) => moveThisPc(into, signal, resuming)), [runMove]);
-  // out of an account that no longer exists this PC moves by itself, into the account its own window is signed in to
-  // (moveByItself): `from>into` of the one this tab is to follow
-  const goneMove = moveEnabled && other?.gone === true && accountId !== null ? `${other.account}>${accountId}` : null;
-  /** the `goneMove` this tab has read the PC's journal for: from then on only a move under way keeps the moving line up */
-  const [goneLooked, setGoneLooked] = useState<string | null>(null);
-  /** What this PC says of a move as the tab comes up (null: it could not say): one under way is taken up, one given up is told. */
-  const moveRead = useEffectEvent((status: AccountMoveStatus | null) => {
-    // the move it makes by itself is asked for here once, so this tab sees it end
-    const asks = goneMove !== null && goneMove !== goneLooked;
-    setGoneLooked(goneMove);
-    if (moveRequest.current !== null) return;
-    // the PC could not say how a move stands: none is asked for unseen, and Move this PC is there to press
-    if (status === null) { if (asks) setMoveAnswer("failed"); return; }
-    if (status.into !== null) startMove(status.into, true);
-    // none again after one into this account was given up (moveFromGoneAccount's own rule): its notice stands instead
-    else if (asks && accountId !== null && status.aborted?.account !== accountId) runMove(accountId, false, () => moveByItself(accountId));
-    else if (status.aborted !== undefined) acceptMove(status.aborted);
-  });
-  useEffect(() => {
-    if (!active || !moveEnabled || pcAccount === undefined) return;
-    const read = new AbortController();
-    void pcMoveStatus(read.signal).then((status) => { if (!read.signal.aborted) moveRead(status); }, (error: unknown) => {
-      if (read.signal.aborted) return;
-      console.warn("Ovis: the pending PC move could not be read", error instanceof Error ? error.name : error);
-      moveRead(null);
-    });
-    return () => read.abort();
-  }, [active, moveEnabled, pcAccount, accountId, goneMove]);
-  useEffect(() => () => { moveRequest.current?.abort(); moveRequest.current = null; }, []);
-  const stopMove = (into: string) => {
-    moveRequest.current?.abort();
-    const cancelling = new AbortController();
-    moveRequest.current = cancelling;
-    setMoveTo(into);
-    void cancelPcMove(into).then((answer) => acceptMove(answer, into), () => setMoveAnswer("failed")).finally(() => {
-      if (moveRequest.current === cancelling) { moveRequest.current = null; setMoveTo(null); }
-    });
-  };
-  useLayoutEffect(() => {
-    const view = signInView.current;
-    if (!signedIn || signedInProvider === null || view === null || view.closest("[hidden]") !== null) return;
-    // the add button comes a moment after the sign-in (it reads the PC first): until then the sheet's own title holds the focus
-    const dialog = view.closest('[role="dialog"]');
-    const next = view.querySelector<HTMLElement>("button:not(:disabled), a[href]")
-      ?? dialog?.querySelector<HTMLElement>("h2") ?? dialog?.querySelector<HTMLElement>(".modal-title");
-    next?.focus();
-  }, [signedIn, signedInProvider, joinBySignIn]);
-  const signInStatus = <p key="sign-in-status" className="visually-hidden" role="status" aria-live="polite">{signedInProvider === null ? null : t("Signed in with {provider}", { provider: PROVIDER_NAMES[signedInProvider] })}</p>;
-  const on = relayOn(relay);
-  useEffect(() => { if (on) setSwitchError(null); }, [on]);
-  const switchable = relay.status?.blocked === null;
-  const startError = relay.status !== null && relay.status.blocked === null && relay.status.phase === "off" ? relay.status.error : null;
-  const switchRelay = async (next: boolean) => {
-    setSwitchError(null);
-    try { await relay.request(next ? "start" : "stop"); } catch (reason) { setSwitchError(failureText(reason)); }
-  };
-  const connecting = on && relay.status?.phase !== "online";
-  const relaySwitch = switchable && (
-    <div className="connect-relay-switch" aria-busy={connecting || undefined} title={closesGate && !on ? t("Turning on the relay closes the device gate: a new browser then needs a pairing code or the access token.") : undefined}>
-      <span className="settings-label">{t("Let this PC be reached from anywhere")}{connecting && <span className="connect-relay-state" role="status"> · {statusText(t, relay.status!)}</span>}</span>
-      <Toggle label={t("Ovis relay")} checked={on} onChange={(next) => { if (!relay.pending) void switchRelay(next); }} />
-    </div>
-  );
-  const switchFailure = switchError !== null && <p className="settings-hint relay-error" role="alert">{switchError}</p>;
-  if (pcAddFromAccount === "unavailable") return (
-    <>
-      <p className="settings-hint" role="status">{t("Can't add a PC right now. Try again in a moment.")}</p>
-      {relaySwitch}
-      {switchFailure}
-    </>
-  );
-  if (account === null) return (
-    <>
-      {accountAdd}
-      {relaySwitch}
-      {switchFailure}
-      <RelayRoute relay={relay} readOnly={false} phone={phone} compact />
-    </>
-  );
-  const startFailure = switchError === null && startError !== null && <p className="settings-hint relay-error" role="alert">{t("The relay did not start: {message}", { message: startError })}</p>;
-  const pcIn = pcAccount !== undefined ? pcAccount : joinBySignIn ? (signedIn ? accountId : null) : null;
-  // A sign-in to another account is no sign-in to this PC. Moving it is an explicit action at its own window.
-  const inThisAccount = signedIn && !(accountId !== null && pcIn !== null && accountId !== pcIn);
-  const mine = signedIn ? accountId : null;
-  const bare = inThisAccount && pcIn !== null && relay.status?.phase === "online";
-  const qr = (ownSwitch: boolean) => (
-    <AccountQr relay={relay} phone={phone} active={active} signedIn={signedIn} accountId={mine} provider={provider} serverId={machines.find((machine) => machine.kind === "local")?.server_id ?? null}
-      pcAccount={pcIn} onPcAccount={setPcAccount} onPcStatus={onPcStatus} onPairingHeld={onPairingHeld} onRevokedAll={onRevokedAll}
-      first={bare} pairHere={addsOverSsh} {...(pairShared === undefined ? {} : { pairShared })} relayControls={ownSwitch ? <>{relaySwitch}{switchFailure}{startFailure}</> : null} />
-  );
-  // the moving line stands until this tab has read the journal for that move, and then while a move no press began is under way
-  const moving = goneMove !== null && (goneLooked !== goneMove || (!pressed && (moveTo !== null || settling !== null)));
-  const pendingMove = moveAnswer !== null && moveAnswer !== "failed" && moveAnswer.state === "pending";
-  const otherAccount: OtherAccount | null = elsewhere === null || accountId === null ? null
-    : moving ? { kind: "moving" }
-    : moveEnabled && switchSignIn !== accountId ? { kind: "choose", busy: moveTo !== null, cancellable: moveTo !== null || pendingMove, failed: moveAnswer === "failed" || moveAnswer?.state === "sign_in" }
-    : other !== null ? { kind: "sign-in", provider: other.provider }
-    : null;
-  const abortedMove = moveAnswer !== null && moveAnswer !== "failed" && moveAnswer.state === "aborted" ? moveAnswer : null;
-  const abandonedListing = !moveEnabled || abortedMove === null ? null : (
-    <p className="settings-hint" role="status">{t("This PC is still listed in {account}; remove it there if you don't want it.", {
-      account: abortedMove.account === accountId && provider !== null ? PROVIDER_NAMES[provider] : abortedMove.account,
-    })}</p>
-  );
-  // Signed out or choosing the PC's current account, keep the existing sign-in path.
-  if (!inThisAccount) return (
-    <>
-      <div ref={signInView} className="connect-signin" data-testid="connect-signin">
-        {signInStatus}
-        {otherAccount !== null && accountId !== null && (
-          <OtherAccountNotice state={otherAccount} onMove={() => startMove(accountId, false)} onCancel={() => stopMove(accountId)} onSignIn={() => setSwitchSignIn(accountId)} />
-        )}
-        {(otherAccount === null || otherAccount.kind === "sign-in") && (
-          <RelaySignIn key={accountId ?? ""} service={account.service} onSignedIn={(session) => {
-            signedInHere.current = { account: session.account, adds: false };
-            setSignedInProvider(session.provider);
-            account.onSignedIn(on && pcIn !== null && session.account === pcIn);
-          }} />
-        )}
-        {abandonedListing}
-      </div>
-      {qr(false)}
-    </>
-  );
-  return (
-    <>
-      <div ref={signInView} className="connect-signin" data-testid="connect-signin" data-bare={bare || undefined}>
-        {signInStatus}
-        {accountAdd}
-        {pcIn !== null ? (
-          !bare && <>{relaySwitch}{switchFailure}{startFailure}</>
-        ) : (
-          <>
-            {/* one button: with the relay off, it turns the relay on as it adds the PC */}
-            {startFailure}
-            <AddThisPc relayOn={on} gateNote={false} signedInHere={takeSignedInNow} signInAgain={signInAgain} {...(account.opensAll === undefined ? {} : { opensAll: account.opensAll })} />
-          </>
-        )}
-      </div>
-      {qr(false)}
-    </>
-  );
-}
-

@@ -18,7 +18,8 @@ import { otherPcRows, rowReach, useShellPcs, type ShellPcsView } from "./ShellPc
 import { useT } from "../lib/i18n.ts";
 import { useUnreached } from "../lib/headerConnection.ts";
 import { getTransport } from "../lib/transport.ts";
-import { fetchMachines, fetchSession, type AccountPcState } from "../lib/api.ts";
+import { fetchMachines, fetchSession } from "../lib/api.ts";
+import type { AccountPcState } from "@ovis/sdk/host";
 import { snapshotTimeoutMs } from "../lib/snapshot.ts";
 import type { HerdrSocket } from "../lib/ws.ts";
 
@@ -378,13 +379,13 @@ export function useLinkPcs(listed: readonly Pick<Machine, "server_id" | "relay" 
 
 export function CheckOpenAgain({ retry }: { retry: (() => void) | undefined }) {
   const t = useT();
-  return retry ? <button type="button" className="btn shell-pc-check" onClick={retry}>{t("Check again")}</button> : null;
+  return retry ? <button type="button" className="btn shell-pc-check min-h-[var(--touch-target)] px-3 text-sm" onClick={retry}>{t("Check again")}</button> : null;
 }
 
 /** A removed PC's one way back (PagePcs.addBack): the window opens it again, or its page asks to join it again. */
 export function AddBack({ run }: { run: (() => void) | undefined }) {
   const t = useT();
-  return run ? <button type="button" className="btn shell-pc-check" onClick={run}>{t("Add back")}</button> : null;
+  return run ? <button type="button" className="btn shell-pc-check min-h-[var(--touch-target)] px-3 text-sm" onClick={run}>{t("Add back")}</button> : null;
 }
 
 /**

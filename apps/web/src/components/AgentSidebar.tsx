@@ -1,5 +1,5 @@
 import { machineOnline, machineSessionEnded } from "../lib/relay/pcSession.ts";
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownAZ, ArrowDownUp, ArrowDownZA, BellOff, ChevronDown, ChevronRight, Clock, ClockArrowDown, ClockArrowUp, Ellipsis, Hourglass, Layers, Lock, Pin, Rows3, Terminal, X } from "lucide-react";
 
 import type { Machine } from "../../../../packages/protocol/machines.ts";
@@ -12,13 +12,15 @@ import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
 import { useEdgeFades } from "../lib/useEdgeFades.ts";
 import { AGENT_GROUPS, agentFamilies, agentGroup, agentRoster, groupAgentRows, nameOrder, splitBackgroundRows, type AgentGroup, type AgentRow } from "../lib/agentRoster.ts";
 import { reportedSince, stampState, stateSince } from "../lib/agentStateSince.ts";
+import { useRosterMachines, useRosterPane } from "../lib/rosterStore.ts";
 import { useAgentStateStamps } from "../lib/useAgentStateSince.ts";
 import { knownStatus } from "../lib/status.ts";
 import { loadFoldedAgentGroups, saveFoldedAgentGroups, splitNamedGroups } from "../lib/namedAgentGroups.ts";
 import { paneMuteKey } from "../lib/paneMutes.ts";
 import { agentContext, agentTabName, paneMark, titleOnlyNamesAgent } from "../lib/sidebarAgents.ts";
 import { agentName } from "../lib/runtimeMove.ts";
-import { customTabLabel } from "../lib/tabName.ts";
+import { shownTabLabels, subscribeTabLabels } from "../lib/tabLabels.ts";
+import { customTabLabel, hasAgentConversationTitle, learnedAgentTitle } from "../lib/tabName.ts";
 import { useSettings } from "../lib/settings.ts";
 import type { Settings } from "../lib/settings-model.ts";
 import { SHEET_QUERY } from "../lib/sheets.ts";
@@ -44,7 +46,25 @@ import { agentTabMenuItems, agentTabMoveItems } from "./agentTabMenu.ts";
 import { moveDestinations } from "../lib/layoutTargets.ts";
 import { RowMenu, type RowMenuItem } from "./RowMenu.tsx";
 import { BackgroundBadge, compactWorktreeName, ContextBadge, displayPaneTitle, onRowContextMenu, PlanBadge, StatusBadge } from "./SidebarParts.tsx";
+import { optimisticRoster, useOptimisticMachines } from "../lib/optimisticRoster.ts";
+import { cancelHoverPrefetch, immediatePanePrefetch, scheduleHoverPrefetch, warmPaneSwitch } from "../lib/hoverPrefetch.ts";
+import { cn } from "./ui/cn.ts";
 import "./AgentSidebar.css";
+
+const SECTION_CARET_CLASS = "agent-section-caret flex-none w-[var(--space-4)] h-[var(--space-4)] mx-[calc((var(--side-box)-var(--space-4))/2)]";
+const SECTION_COUNT_CLASS = "agent-section-count w-[var(--side-box)] ml-auto tabular-nums text-center";
+const GROUP_TOGGLE_BASE = "group flex items-center w-full mt-[var(--space-2)] mx-0 mb-0 p-0 border-0 rounded-md bg-transparent text-text-dim text-meta font-[var(--fw-medium)] leading-[var(--lh-tight)] cursor-pointer";
+const AGENT_LIST_CLASS = "agent-list m-0 p-0 list-none";
+const FILTER_NOTE_CLASS = "sidebar-filter-note flex-none ml-[var(--space-2)] py-0 px-[var(--space-1)] [border:var(--hairline)_solid_var(--border-strong)] rounded-sm text-text-dim text-md font-[var(--fw-medium)] leading-[calc(var(--fs-md)+var(--space-1))] whitespace-nowrap";
+const PINNED_LABEL_CLASS = "sidebar-pinned-label relative z-[1] flex items-center justify-center mt-[var(--space-1)] mx-0 mb-[calc(var(--fs-meta)*var(--lh-tight)/-2)] text-text-dim text-meta font-[var(--fw-semibold)] tracking-[var(--tracking-caps)] leading-[var(--lh-tight)] uppercase pointer-events-none";
+const PINNED_LABEL_SPAN_CLASS = "inline-flex items-center gap-[var(--space-1)] px-[var(--space-2)] bg-nav [&_svg]:flex-none [&_svg]:w-[1em] [&_svg]:h-[1em]";
+const PINNED_LIST_CLASS = "sidebar-pinned pt-[var(--space-2)] px-[var(--space-1)] pb-[var(--space-1)] [border:var(--hairline)_solid_var(--border)] rounded-lg [&+ul]:mt-[var(--space-2)]";
+const GROUP_INK_CLASS: Record<AgentGroup, string> = {
+  blocked: "text-status-blocked",
+  working: "text-status-working",
+  done: "text-status-done",
+  idle: "text-inherit",
+};
 
 interface AgentRowBodyProps {
   mark: string | null;
@@ -54,10 +74,10 @@ interface AgentRowBodyProps {
   context: string;
   /** what herdr plugins report on the pane (`$name` tokens), in the order herdr's rows draw them */
   tokens: readonly string[];
-  backgroundTasks?: number;
-  plan?: PlanSummary;
+  backgroundTasks?: number | undefined;
+  plan?: PlanSummary | undefined;
   paneContext?: PaneContext | undefined;
-  status?: AgentStatus;
+  status?: AgentStatus | undefined;
   note?: string | null;
   muted: boolean;
   locked?: boolean;
@@ -65,9 +85,17 @@ interface AgentRowBodyProps {
   blockedNote?: string | null;
   blockedLabel?: string | null;
   /** how far the agent says it is, 0 to 100 (herdr-core's OSC 7501 progress) */
-  progress?: number;
-  helper?: boolean;
+  progress?: number | undefined;
+  helper?: boolean | undefined;
   since?: string | null;
+  oneLine: boolean;
+  twoLineGrid: boolean;
+  online: boolean;
+  selected: boolean;
+  picked: boolean;
+  filterContext: boolean;
+  stateSaid: boolean;
+  stateOwn: boolean;
 }
 
 /** How long a row has been in its state, as herdr-app's agent rows say it: under a minute, minutes, hours, days. */
@@ -93,41 +121,54 @@ export function blockedLabel(pane: Pick<HerdrPane, "agent_kind" | "agent_message
   return pane.agent_message?.trim() || null;
 }
 
-function AgentRowBody({ mark, markKind, title, name, context, tokens, backgroundTasks, plan, paneContext, status, note = null, muted, locked = false, blockedNote: blocked = null, blockedLabel: blockedShort = null, progress, helper = false, since = null }: AgentRowBodyProps) {
+function AgentRowBody({ mark, markKind, title, name, context, tokens, backgroundTasks, plan, paneContext, status, note = null, muted, locked = false, blockedNote: blocked = null, blockedLabel: blockedShort = null, progress, helper = false, since = null, oneLine, twoLineGrid, online, selected, picked, filterContext, stateSaid, stateOwn }: AgentRowBodyProps) {
   const t = useT();
   const showProgress = progress !== undefined && (status === "working" || status === "blocked");
+  const mutedContext = online && filterContext;
+  const hideOneLineSelectedContext = oneLine && filterContext && selected;
+  const mutedIconClass = cn("agent-muted inline-flex items-center flex-none ms-[var(--space-2)] me-[var(--space-1)] [&_svg]:w-[var(--space-3)] [&_svg]:h-[var(--space-3)]", online ? "text-text-dim" : "text-text");
   return <>
-    <span className="sidebar-mark" aria-hidden="true">{mark !== null ? <AgentMark agent={mark} size={18} /> : <Terminal />}</span>
-    <span className="agent-copy">
+    <span className={cn("sidebar-mark", mutedContext && "text-text-dim [&_.agent-mark]:text-text-dim")} aria-hidden="true">{mark !== null ? <AgentMark agent={mark} size={18} /> : <Terminal />}</span>
+    <span className={cn("agent-copy", twoLineGrid ? "contents" : "flex flex-auto flex-col gap-[var(--space-1)] min-w-0")}>
       {markKind && <span className="visually-hidden">{markKind}: </span>}
-      <span className="agent-main">
-        <span className="agent-title-line">
-          <span className="agent-title">{title}</span>
-          {status === "blocked" && blockedShort && <span className="agent-blocked" aria-hidden={blocked !== null && blocked !== blockedShort ? "true" : undefined}>{blockedShort}</span>}
+      <span className={cn("agent-main", oneLine ? "flex flex-wrap items-baseline gap-[var(--space-2)] min-w-0 h-[calc(var(--fs-md)*var(--lh-tight))] overflow-hidden" : "contents")}>
+        <span className={cn("agent-title-line flex flex-wrap items-center gap-[var(--space-1)] min-w-0 h-[calc(var(--fs-md)*var(--lh-tight))] overflow-hidden", oneLine && "flex-[0_1_auto] max-w-full")}>
+          <span className={cn("agent-title max-w-full overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-md", selected ? "font-[var(--fw-selected)]" : "font-[var(--fw-regular)]", mutedContext ? "text-text-dim" : selected || picked ? "text-text-strong" : "text-text-dim")}>{title}</span>
+          {status === "blocked" && blockedShort && <span className="agent-blocked flex-none overflow-hidden text-status-blocked text-xs leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap" aria-hidden={blocked !== null && blocked !== blockedShort ? "true" : undefined}>{blockedShort}</span>}
           {status === "blocked" && blocked !== null && blocked !== blockedShort && <span className="visually-hidden">{blocked}</span>}
           {/* how far the agent says it is, while it works or waits: its percent after the title, and in words for a
               screen reader (a role inside the row's button would not be read) */}
           {showProgress && <>
-            <span className="agent-progress" aria-hidden="true">{progress}%</span>
+            <span className="agent-progress flex-none text-text-dim text-xs tabular-nums leading-[var(--lh-tight)]" aria-hidden="true">{progress}%</span>
             <span className="visually-hidden">{t("Progress {percent}%", { percent: progress })}</span>
           </>}
         </span>
-        {!helper && (name || context) && <span className="agent-context">
-          {name && <span className="agent-name">{name}</span>}
+        {!helper && (name || context) && <span className={cn(
+          "agent-context overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-text-dim text-xs",
+          hideOneLineSelectedContext ? "hidden" : oneLine && "flex-[1_1_4.5em] min-w-[4.5em] [@media(pointer:coarse)]:absolute [@media(pointer:coarse)]:w-[var(--hairline)] [@media(pointer:coarse)]:min-w-0 [@media(pointer:coarse)]:h-[var(--hairline)] [@media(pointer:coarse)]:overflow-hidden [@media(pointer:coarse)]:[clip-path:inset(50%)] [@media(pointer:coarse)]:whitespace-nowrap",
+        )}>
+          {name && <span className="agent-name text-text font-mono">{name}</span>}
           {name && context && " · "}
           {context}
         </span>}
       </span>
       {/* text as the plugin wrote it, never markup; its own line in either row height, cut where it is too long */}
-      {!helper && tokens.length > 0 && <span className="agent-tokens">{tokens.join(" · ")}</span>}
+      {!helper && tokens.length > 0 && <span className="agent-tokens overflow-hidden leading-[var(--lh-tight)] text-ellipsis whitespace-nowrap text-text-dim text-xs tabular-nums">{tokens.join(" · ")}</span>}
     </span>
-    <span className="agent-row-status">
-      {note !== null && <span className="sidebar-filter-note">{note}</span>}<BackgroundBadge count={backgroundTasks} /><PlanBadge plan={plan} /><ContextBadge context={paneContext} />
-      {locked && <span className="agent-muted" title={t("Locked")} data-testid="agent-locked"><Lock aria-hidden="true" /><span className="visually-hidden">{t("Locked")}</span></span>}
-      {muted && <span className="agent-muted" title={t("Alerts muted")} data-testid="alerts-muted"><BellOff aria-hidden="true" /><span className="visually-hidden">{t("Alerts muted")}</span></span>}
+    <span className="agent-row-status inline-flex flex-none items-center">
+      {note !== null && <span className={FILTER_NOTE_CLASS}>{note}</span>}<BackgroundBadge count={backgroundTasks} /><PlanBadge plan={plan} /><ContextBadge context={paneContext} />
+      {locked && <span className={mutedIconClass} title={t("Locked")} data-testid="agent-locked"><Lock aria-hidden="true" /><span className="visually-hidden">{t("Locked")}</span></span>}
+      {muted && <span className={mutedIconClass} title={t("Alerts muted")} data-testid="alerts-muted"><BellOff aria-hidden="true" /><span className="visually-hidden">{t("Alerts muted")}</span></span>}
     </span>
-    {since !== null && <span className="agent-since">{since}</span>}
-    <span className="agent-row-state"><StatusBadge status={status} compact detail={status === "blocked" ? blocked : null} /></span>
+    {since !== null && <span className={cn("agent-since flex-none min-w-[var(--agent-since-w)] px-[var(--space-1)] text-text-dim text-meta tabular-nums leading-[var(--lh-tight)] text-end whitespace-nowrap", stateOwn && "order-2", hideOneLineSelectedContext && "hidden")}>{since}</span>}
+    <span className={cn(
+      "agent-row-state inline-flex items-center justify-center [&>.sidebar-status]:basis-full [&>.sidebar-status]:w-full",
+      stateSaid
+        ? "absolute inset-y-0 right-0 w-[var(--hairline)] h-[var(--hairline)] overflow-hidden [clip-path:inset(50%)]"
+        : stateOwn
+          ? "static flex-none order-1 w-[var(--space-6)]"
+          : "absolute inset-y-0 right-0 w-[var(--space-6)]",
+    )}><StatusBadge status={status} compact detail={status === "blocked" ? blocked : null} /></span>
   </>;
 }
 
@@ -137,14 +178,14 @@ export interface AgentSidebarProps {
   selectedPaneId: string | null;
   stateWord(machine: Machine): string;
   /** this device only watches: it sees the shared mutes and cannot change them */
-  watching?: boolean;
+  watching?: boolean | undefined;
   foldRequest?: { folded: boolean; seq: number } | null;
   listId?: string;
   onSelect(machineId: string, paneId: string): void;
   /** the row menu's tab items (agentTabMenu.ts); without them the menu holds the agent's own items only */
   tabActions?: Pick<AppActions, "openNewTab" | "renameTabOf" | "closeTabOf" | "moveTabToWorkspace">;
   /** a PC's layout offer: Rename tab only where its tab row renames (lib/machineContext.tsx) */
-  appLayout?: (machineId: string) => LayoutOffer;
+  appLayout?: ((machineId: string) => LayoutOffer) | undefined;
   /** the sidebar's only list (the switch's Agents): no heading, never folded, its agents in state groups */
   alone?: boolean;
 }
@@ -162,17 +203,25 @@ function workspaceTabs({ machine, entry }: AgentRow): TabInfo[] {
   return machine.snapshot?.tabs.filter((candidate) => candidate.workspace_id === entry.workspace.workspace_id) ?? [];
 }
 
-export function agentRowTitle(row: AgentRow, oneLine: boolean): { own: string; title: string; replaced: boolean; drawn: string } {
+const EMPTY_TAB_LABELS: Readonly<Record<string, string>> = {};
+
+export function agentRowTitle(row: AgentRow, oneLine: boolean, labels: Readonly<Record<string, string>> = EMPTY_TAB_LABELS): { own: string; title: string; replaced: boolean; drawn: string } {
   const { pane, workspace, tab } = row.entry;
   const own = rowTitle(row.entry);
   const label = pane.label?.trim() || null;
+  const place = workspaceTabs(row).findIndex((candidate) => candidate.tab_id === tab?.tab_id) + 1 || tab?.number;
+  const customTab = tab ? customTabLabel(tab, place) : null;
+  const distinctCustomTab = customTab !== null && customTab !== workspace.label ? customTab : null;
+  const singlePaneTab = (row.machine.snapshot?.panes.filter((candidate) => candidate.tab_id === pane.tab_id).length ?? 1) === 1;
+  const hasOwnTitle = label !== null || hasAgentConversationTitle(pane, own, row.machine.id, row.entry.canonicalAgent);
+  const learned = label === null ? learnedAgentTitle(pane, own, row.machine.id, labels, row.entry.canonicalAgent) : null;
+  const fallback = (!hasOwnTitle && singlePaneTab ? distinctCustomTab : null) ?? learned ?? (!hasOwnTitle ? distinctCustomTab : null);
   const worktree = workspace.worktree?.is_linked_worktree === true;
-  const replaced = label === null && titleOnlyNamesAgent(own, markNames(row.entry));
-  const title = replaced ? worktree ? compactWorktreeName(workspace.label) : workspace.label : own;
+  const replaced = label === null && fallback === null && titleOnlyNamesAgent(own, markNames(row.entry));
+  const title = fallback ?? (replaced ? worktree ? compactWorktreeName(workspace.label) : workspace.label : own);
   if (!oneLine) return { own, title, replaced, drawn: title };
   // a tab herdr only numbers ("Tab 2") never stands in for what the agent is on: only one the user named does
-  const place = workspaceTabs(row).findIndex((candidate) => candidate.tab_id === tab?.tab_id) + 1 || tab?.number;
-  const named = label || (tab ? customTabLabel(tab, place) : null) || title;
+  const named = label || customTab || title;
   return { own, title, replaced, drawn: worktree && named === workspace.label ? compactWorktreeName(named) : named };
 }
 
@@ -286,22 +335,191 @@ export function agentSortItems(settings: Settings, update: (patch: Partial<Setti
 }
 
 /** `workspaces`: Move to workspace… turned the menu into its second level, the workspaces the tab can go to */
-interface PinMenu { key: string; anchor: HTMLElement; point?: { x: number; y: number }; previousFocus?: HTMLElement | null; workspaces?: boolean }
+interface PinMenu { key: string; anchor: HTMLElement; point?: { x: number; y: number } | undefined; previousFocus?: HTMLElement | null | undefined; workspaces?: boolean }
 
-export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stateWord, watching = false, foldRequest = null, listId: givenListId, onSelect, tabActions, appLayout, alone = false }: AgentSidebarProps) {
+function describeAgent(row: AgentRow, compact: boolean, count: number, rowTokens: ReturnType<typeof currentAgentRowTokens>, t: ReturnType<typeof useT>, autoLabels: Readonly<Record<string, string>>) {
+  const { machine, entry } = row;
+  // herdr names a PC only beside another: the rows' line does the same
+  const machineName = count > 1 && !(compact && machine.kind === "local") ? machine.name : null;
+  const wholePlace = (parts: readonly (string | null)[]): string => [...new Set([count > 1 ? machine.name : null, ...parts])].filter((part): part is string => part !== null && part !== "").join(" · ");
+  const { pane, workspace, tab, agent, agentLabel } = entry;
+  const online = machineOnline(machine);
+  const name = agent?.name?.trim() || null;
+  const kindLabel = name !== null && agentLabel === name ? entry.canonicalAgent ?? agent?.title?.trim() ?? null : agentLabel;
+  const tabs = workspaceTabs(row);
+  const mark = paneMark(entry);
+  const markAgent = mark && hasAgentMark(mark) ? mark : null;
+  const { own: said, title, replaced, drawn } = agentRowTitle(row, compact, autoLabels);
+  const ownTitle = replaced || title !== said ? said : null;
+  const parts = { agentLabel: kindLabel !== null && titleOnlyNamesAgent(kindLabel, markNames(entry)) ? null : kindLabel, title, markAgent, machineName, workspaceLabel: workspace.label, tabName: agentTabName(tab, tabs, t) };
+  const contextParts = agentContext(parts).filter((part) => part !== title && !(replaced && part === workspace.label));
+  const context = contextParts.join(" · ");
+  const kind = kindLabel?.trim() || null;
+  const markKind = kind && kind !== title.trim() && !contextParts.includes(kind) ? kind : null;
+  const tokens = online ? paneTokenValues(rowTokens, entry.canonicalAgent, pane.tokens ?? agent?.tokens) : [];
+  if (compact) {
+    const lead = drawn;
+    const own = title !== lead && title !== workspace.label ? title : null;
+    const leadParts = [...new Set([own, ...agentContext({ ...parts, title: lead, tabName: parts.tabName === lead ? null : parts.tabName, workspaceLabel: workspace.worktree?.is_linked_worktree ? compactWorktreeName(workspace.label) : workspace.label })])].filter((part): part is string => part !== null && part !== lead);
+    return { online, title: lead, ownTitle, name, mark, context: leadParts.join(" · "), place: wholePlace(leadParts), markKind: kind && kind !== lead && !leadParts.includes(kind) ? kind : null, tokens };
+  }
+  return { online, title, ownTitle, name, mark, context, place: wholePlace(contextParts), markKind, tokens };
+}
+
+interface AgentItemProps {
+  base: AgentRow;
+  agent: AgentRow["entry"]["agent"];
+  agentLabel: string | null;
+  count: number;
+  rowTokens: ReturnType<typeof currentAgentRowTokens>;
+  autoLabels: Readonly<Record<string, string>>;
+  offlineWord: string | null;
+  startedBy: string | null;
+  status: AgentStatus | undefined;
+  group: AgentGroup | undefined;
+  since: string | null;
+  depth: number;
+  more: boolean | undefined;
+  through: boolean | undefined;
+  selected: boolean;
+  picked: boolean;
+  hidden: boolean;
+  filterContext: boolean;
+  muted: boolean;
+  locked: boolean;
+  watching: boolean;
+  actions: RefObject<{ pickRow(row: AgentRow, range: boolean): void; clearPicks(): void; onSelect: AgentSidebarProps["onSelect"] }>;
+  menuOpen: boolean;
+  setMenu: (menu: PinMenu | null) => void;
+  sheet: boolean;
+}
+
+const AgentItem = memo(function AgentItem({ base, agent, agentLabel, count, rowTokens, autoLabels, offlineWord, startedBy, status, group, since, depth, more, through,
+  selected, picked, hidden, filterContext, muted, locked, watching, actions, menuOpen, setMenu, sheet }: AgentItemProps) {
   const t = useT();
+  const { settings } = useSettings();
+  const pressPane = useContext(PanePressContext);
+  const { machine } = base;
+  const pane = useRosterPane(machine.id, base.entry.pane);
+  const entry = { ...base.entry, pane, agent, agentLabel };
+  const row = { machine, entry };
+  const { online, title, ownTitle, name, mark, context, place, markKind, tokens } = describeAgent(row, settings.sidebarRows === "one", count, rowTokens, t, autoLabels);
+  const spoken = [title, markKind, ...(depth > 0 ? [] : [name, ...context.split(" · ")])];
+  const missingContext = [entry.canonicalAgent, entry.workspace.label, machine.name].filter((part) => part && !spoken.includes(part)).join(" · ");
+  const blocked = online ? blockedNote(pane, t) : null;
+  const blockedShort = online ? blockedLabel(pane, t) : null;
+  const progress = online && pane.agent_progress !== undefined && (status === "working" || status === "blocked") ? t("Progress {percent}%", { percent: pane.agent_progress }) : null;
+  const tooltip = [...new Set([pane.pane_id, title, ownTitle, agent?.title?.trim(), place, count === 1 ? machine.name : null, startedBy, blocked, progress, ...tokens, markKind, name, agent?.display_agent, pane.cwd, offlineWord].filter(Boolean))].join("\n");
+  const pinKey = sidebarPinKey(machine.id, pane.pane_id);
+  const toggleMenu = (anchor: HTMLElement, point?: { x: number; y: number }, previousFocus?: HTMLElement | null): void =>
+    setMenu(menuOpen ? null : { key: pinKey, anchor, point, previousFocus });
+  const oneLine = settings.sidebarRows === "one";
+  const twoLineGrid = !oneLine && depth === 0;
+  const stateSaid = group !== undefined && knownStatus(status) === group;
+  const stateOwn = group !== undefined && !stateSaid;
+  const hasTime = since !== null && !(oneLine && filterContext && selected);
+  return <li
+    className={cn(
+      "agent-item group/agent relative items-center rounded-md transition-[background-color] duration-[var(--dur-fast)] ease-out motion-reduce:transition-none",
+      hidden ? "hidden" : "flex",
+      stateSaid ? "[--agent-tail:var(--space-2)] pr-[var(--space-2)]" : stateOwn ? "[--agent-tail:calc(var(--space-2)+var(--space-6))] pr-[var(--space-2)]" : "[--agent-tail:var(--space-6)] pr-[var(--space-6)]",
+      hasTime ? "[--agent-time:var(--agent-since-w)]" : "[--agent-time:0px]",
+      selected && "is-selected",
+      picked && "is-picked",
+      !online && "is-offline opacity-50",
+      filterContext && "is-filter-context",
+      picked
+        ? "[--row-fill:var(--accent-tint)] bg-accent-tint forced-colors:[outline:var(--hairline)_solid_Highlight] forced-colors:outline-offset-[calc(var(--hairline)*-1)]"
+        : selected
+          ? "[--row-fill:var(--side-selected)] bg-[var(--side-selected)]"
+          : online
+            ? "[--row-fill:var(--bg-panel)] hover:[--row-fill:var(--side-hover)] hover:bg-[var(--side-hover)]"
+            : "[--row-fill:var(--bg-panel)]",
+    )}
+    data-machine={machine.id}
+    data-pane={pane.pane_id}
+    data-pin-key={pinKey}
+    data-depth={depth > 0 ? depth : undefined}
+    data-more={more ? "" : undefined}
+    data-through={through ? "" : undefined}
+    hidden={hidden || undefined}
+    data-state-said={stateSaid ? "" : undefined}
+    data-state-own={stateOwn ? "" : undefined}
+    onMouseDownCapture={(event) => { if (event.button === 2 || (event.button === 0 && (event.ctrlKey || event.metaKey || event.shiftKey))) event.preventDefault(); }}
+    onContextMenu={(event) => onRowContextMenu(event, toggleMenu)}>
+    <button
+      type="button"
+      className={cn(
+        "agent-select agent-row flex-auto items-center min-w-0 p-0 border-0 rounded-md bg-transparent text-text text-left cursor-pointer focus-visible:outline-offset-[var(--ring-offset)] focus-visible:scroll-my-[calc(var(--ring-offset)+var(--space-1))] disabled:cursor-default [@media(hover:none)_and_(pointer:coarse)]:enabled:active:opacity-100",
+        twoLineGrid ? "grid content-center gap-y-[var(--space-1)] min-h-[var(--side-row-2)]" : "flex min-h-[var(--side-row)]",
+        depth === 1 && "ps-[var(--space-6)]",
+        depth === 2 && "ps-[calc(2*var(--space-6))]",
+      )}
+      disabled={!online}
+      aria-current={selected ? "true" : undefined}
+      title={tooltip}
+      onClick={(event) => {
+        // a touch carries no modifier: a tap opens the row as before
+        const toggle = isMacPlatform() ? event.metaKey : event.ctrlKey;
+        if (!watching && (toggle || event.shiftKey)) { actions.current.pickRow(row, event.shiftKey); return; }
+        actions.current.clearPicks();
+        actions.current.onSelect(machine.id, pane.pane_id);
+      }}
+      // the keyboard's pick, as the pointer's: Cmd/Ctrl+Enter toggles the focused row, Shift+Enter picks up to it
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || event.altKey || event.nativeEvent.isComposing || watching) return;
+        if (!(event.shiftKey || (isMacPlatform() ? event.metaKey : event.ctrlKey))) return;
+        event.preventDefault();
+        actions.current.pickRow(row, event.shiftKey);
+      }}
+      onPointerEnter={() => { if (online && !selected && pane.agent != null) scheduleHoverPrefetch(`agent-sidebar:${machine.id}:${pane.pane_id}`, () => warmPaneSwitch(pressPane, machine.id, pane.pane_id)); }}
+      onPointerLeave={() => cancelHoverPrefetch()}
+      onFocus={() => { if (online && !selected && pane.agent != null) scheduleHoverPrefetch(`agent-sidebar:${machine.id}:${pane.pane_id}`, () => warmPaneSwitch(pressPane, machine.id, pane.pane_id)); }}
+      onBlur={() => cancelHoverPrefetch()}
+      onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && online && !selected && pane.agent != null) immediatePanePrefetch(pressPane, machine.id, pane.pane_id); }}
+      draggable={online}
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData(PANE_DRAG_TYPE, paneDragData({ machineId: machine.id, paneId: pane.pane_id }));
+      }}>
+      {missingContext && <span className="visually-hidden">{missingContext} · </span>}
+      {picked && <span className="visually-hidden">{t("In selection")} · </span>}
+      <AgentRowBody mark={mark} markKind={markKind} title={title} name={name} context={context} tokens={tokens} backgroundTasks={online ? pane.background_tasks : 0} plan={online ? pane.plan : undefined} paneContext={online && settings.sidebarContext ? pane.context : undefined} status={status} note={filterContext && selected ? t("Selected") : null} muted={muted} locked={locked} blockedNote={blocked} blockedLabel={blockedShort} progress={online ? pane.agent_progress : undefined} helper={depth > 0} since={since} oneLine={oneLine} twoLineGrid={twoLineGrid} online={online} selected={selected} picked={picked} filterContext={filterContext} stateSaid={stateSaid} stateOwn={stateOwn} />
+    </button>
+    <div className={cn(
+      "agent-actions flex items-center flex-none",
+      menuOpen
+        ? "w-auto overflow-visible opacity-100 visible"
+        : cn(
+            "w-0 overflow-hidden opacity-0 invisible group-focus-within/agent:w-auto group-focus-within/agent:overflow-visible group-focus-within/agent:opacity-100 group-focus-within/agent:visible group-hover/agent:w-auto group-hover/agent:overflow-visible group-hover/agent:opacity-100 group-hover/agent:visible [@media(pointer:coarse)]:w-auto [@media(pointer:coarse)]:overflow-visible [@media(pointer:coarse)]:opacity-100 [@media(pointer:coarse)]:visible",
+            selected && "[@media(max-width:768px)]:w-auto [@media(max-width:768px)]:overflow-visible [@media(max-width:768px)]:opacity-100 [@media(max-width:768px)]:visible",
+          ),
+    )}>
+      <button type="button" className="sidebar-row-action row-menu-toggle" aria-label={t("More for {title}", { title })} aria-haspopup={sheet ? "dialog" : "menu"} aria-expanded={menuOpen} onClick={(event) => toggleMenu(event.currentTarget)}>
+        <Ellipsis aria-hidden="true" />
+      </button>
+    </div>
+  </li>;
+});
+
+export const AgentSidebar = memo(function AgentSidebar({ machines: rawStructure, selectedMachineId, selectedPaneId, stateWord, watching = false, foldRequest = null, listId: givenListId, onSelect, tabActions, appLayout, alone = false }: AgentSidebarProps) {
+  const t = useT();
+  const structure = useOptimisticMachines(rawStructure);
   const [now, setNow] = useState(() => Date.now());
   const ownListId = useId();
   const listId = givenListId ?? ownListId;
   const [collapsed, setCollapsed] = useState(initialFold);
   const [backgroundCollapsed, setBackgroundCollapsed] = useState(initialBackgroundFold);
   const { settings, update: updateSettings } = useSettings();
-  const pressPane = useContext(PanePressContext);
   // pins, locks, mutes and named groups, shared with the host tree's agent rows (agentOwnMenu.ts)
-  const ownMenu = useAgentOwnMenu(machines, watching);
+  const ownMenu = useAgentOwnMenu(structure, watching);
+  const structuralRows = useMemo(() => new Map(ownMenu.allRows.map((row) => [sidebarPinKey(row.machine.id, row.entry.pane.pane_id), row])), [ownMenu.allRows]);
+  const machines = useOptimisticMachines(useRosterMachines(structure, structuralRows.size > 0));
   const { pinned, muted, locked, togglePin } = ownMenu;
   // which `$name` tokens herdr's own sidebar draws, from this server's herdr config (apps/host/herdr-host/herdr-sidebar.ts)
   const rowTokens = useSyncExternalStore(subscribeAgentRowTokens, currentAgentRowTokens, currentAgentRowTokens);
+  const firstLines = useSyncExternalStore(subscribeTabLabels, shownTabLabels, shownTabLabels);
+  const autoLabels = settings.autoTabNames ? firstLines : EMPTY_TAB_LABELS;
   const activity = useSidebarActivity();
   // Settings → Agents order: herdr's order, or Activity across PCs using the hub's change times;
   // the pinned rows stand first, in the order they were pinned (lib/agentRoster.ts)
@@ -315,9 +533,10 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   const oneLineTitles = settings.sidebarRows === "one";
   const roster = useMemo(() => {
     const ordered = agentRoster(machines, { byActivity, reverse: byActivity && reverse, seqs: activity.seqs, pinned });
-    return byName ? { pinned: ordered.pinned, rest: nameOrder(ordered.rest, (row) => agentRowTitle(row, oneLineTitles).drawn, reverse) } : ordered;
-  }, [machines, byActivity, byName, reverse, oneLineTitles, activity, pinned]);
+    return byName ? { pinned: ordered.pinned, rest: nameOrder(ordered.rest, (row) => agentRowTitle(row, oneLineTitles, autoLabels).drawn, reverse) } : ordered;
+  }, [machines, byActivity, byName, reverse, oneLineTitles, autoLabels, activity, pinned]);
   const allRows = useMemo(() => [...roster.pinned, ...roster.rest], [roster]);
+  const allRowsByKey = useMemo(() => new Map(allRows.map((row) => [sidebarPinKey(row.machine.id, row.entry.pane.pane_id), row])), [allRows]);
   const { filter } = useSidebarFilter();
   const split = useMemo(() => {
     if (!filter.active) return roster;
@@ -330,9 +549,9 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   const byState = useCallback((list: readonly AgentRow[]) => groupAgentRows(list, {
     sort: settings.agentGroupSort,
     status: rowStatus,
-    name: (row) => agentRowTitle(row, settings.sidebarRows === "one").drawn,
+    name: (row) => agentRowTitle(row, settings.sidebarRows === "one", autoLabels).drawn,
     seqs: activity.seqs,
-  }), [settings.agentGroupSort, settings.sidebarRows, rowStatus, activity]);
+  }), [settings.agentGroupSort, settings.sidebarRows, autoLabels, rowStatus, activity]);
   const groupNames = settings.agentNamedGroups ? settings.agentGroupNames : [];
   const named = useMemo(() => {
     if (groupNames.length === 0) return null;
@@ -405,7 +624,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     const drawn = named?.flatMap((group) => group.rows) ?? groups?.flatMap((group) => group.rows) ?? people;
     const drawnGroups = new Map(groups?.flatMap(({ group, rows: groupRows }) => groupRows.map((row) => [rowKey(row), group] as const)));
     held.current = { readerKey, order: drawn.map(rowKey), groups: drawnGroups, states: new Map(drawn.map((row) => [rowKey(row), agentGroup(rowStatus(row))])), active: new Set(agentFamilies(people).filter((family) => family.some(busy)).flat().map(rowKey)) };
-  });
+  }, [holding, named, groups, people, readerKey, rowStatus]);
   const heldOrder = holding ? held.current?.order : undefined;
   // a held row's place in the order drawn when the hold began; a row that came during the hold takes the place of its
   // nearest held ancestor, so a new helper stands with its agent
@@ -489,9 +708,6 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   useEffect(() => {
     if (menu && (menuRow === undefined || !menu.anchor.isConnected)) setMenu(null);
   }, [menu, menuRow]);
-  // herdr names a PC only beside another: the rows' line does the same
-  const machineName = (machine: Machine): string | null => machines.length > 1 && !(settings.sidebarRows === "one" && machine.kind === "local") ? machine.name : null;
-  const wholePlace = (machine: Machine, parts: readonly (string | null)[]): string => [...new Set([machines.length > 1 ? machine.name : null, ...parts])].filter((part): part is string => part !== null && part !== "").join(" · ");
   const sheet = useMediaQuery(SHEET_QUERY);
   // Cmd/Ctrl-click and Shift-click pick rows to close together (#5545), as Finder and the Codex app's thread list pick:
   // a plain click opens the row and drops the pick, Escape drops it, and a right-click on a picked row closes them. A row is picked only where its pane can
@@ -528,11 +744,21 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     if (next.has(key)) next.delete(key); else next.add(key);
     setPicks(next);
   };
+  const rowActions = useRef({ pickRow, clearPicks, onSelect });
+  useLayoutEffect(() => { rowActions.current = { pickRow, clearPicks, onSelect }; });
   const closePicked = async (): Promise<void> => {
-    // one after another, each as its pane's own Close pane asks herdr: a workspace whose last pane goes closes with it
+    const targets = closingPicks ?? [];
+    // Tombstone each picked pane immediately and close them all in parallel (1 RTT instead of N sequential awaits).
+    const handles = targets.map((row) => optimisticRoster.tombstonePanes(row.machine.id, [row.entry.pane.pane_id]));
+    const results = await Promise.allSettled(targets.map((row) => closePane(row.entry.pane.pane_id, row.machine.id)));
     const failed: AgentRow[] = [];
-    for (const row of closingPicks ?? []) {
-      try { await closePane(row.entry.pane.pane_id, row.machine.id); } catch { failed.push(row); }
+    for (let index = 0; index < targets.length; index++) {
+      if (results[index]?.status === "fulfilled") {
+        handles[index]!.commit();
+      } else {
+        handles[index]!.rollback();
+        failed.push(targets[index]!);
+      }
     }
     setPicks(new Set(failed.map(rowKey)));
     // a second try asks again for those alone
@@ -586,7 +812,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     });
     return () => { unpublish(); clearAgentStep(); };
   }, []);
-  useEffect(() => { clearAgentStep(); }, [settings.agentOrder, settings.agentGroups, settings.agentGroupSort, settings.agentNamedGroups, settings.agentGroupNames, settings.agentGroupOf, settings.agentSort.by, settings.agentSort.reverse, filter.query, alone, folded]);
+  useEffect(() => { clearAgentStep(); }, [settings.agentOrder, settings.agentGroups, settings.agentGroupSort, settings.agentNamedGroups, settings.agentGroupNames, settings.agentGroupOf, settings.agentSort.by, settings.agentSort.reverse, filter.query, alone, folded, pinned]);
   useEffect(() => {
     if (pickCount === 0) return;
     // Escape drops the pick from the list or from no focus at all (Safari does not focus a clicked button), never from a
@@ -603,31 +829,7 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     return () => window.removeEventListener("keydown", onKey);
   }, [pickCount > 0]);
 
-  const describe = (row: AgentRow) => {
-    const { machine, entry } = row;
-    const { pane, workspace, tab, agent, agentLabel } = entry;
-    const online = machineOnline(machine);
-    const name = agent?.name?.trim() || null;
-    const kindLabel = name !== null && agentLabel === name ? entry.canonicalAgent ?? agent?.title?.trim() ?? null : agentLabel;
-    const tabs = workspaceTabs(row);
-    const mark = paneMark(entry);
-    const markAgent = mark && hasAgentMark(mark) ? mark : null;
-    const { own: said, title, replaced, drawn } = agentRowTitle(row, compact);
-    const ownTitle = replaced ? said : null;
-    const parts = { agentLabel: kindLabel !== null && titleOnlyNamesAgent(kindLabel, markNames(entry)) ? null : kindLabel, title, markAgent, machineName: machineName(machine), workspaceLabel: workspace.label, tabName: agentTabName(tab, tabs, t) };
-    const contextParts = agentContext(parts).filter((part) => part !== title && !(replaced && part === workspace.label));
-    const context = contextParts.join(" · ");
-    const kind = kindLabel?.trim() || null;
-    const markKind = kind && kind !== title.trim() && !contextParts.includes(kind) ? kind : null;
-    const tokens = online ? paneTokenValues(rowTokens, entry.canonicalAgent, pane.tokens ?? agent?.tokens) : [];
-    if (compact) {
-      const lead = drawn;
-      const own = title !== lead && title !== workspace.label ? title : null;
-      const leadParts = [...new Set([own, ...agentContext({ ...parts, title: lead, tabName: parts.tabName === lead ? null : parts.tabName, workspaceLabel: workspace.worktree?.is_linked_worktree ? compactWorktreeName(workspace.label) : workspace.label })])].filter((part): part is string => part !== null && part !== lead);
-      return { online, title: lead, ownTitle, name, mark, context: leadParts.join(" · "), place: wholePlace(machine, leadParts), markKind: kind && kind !== lead && !leadParts.includes(kind) ? kind : null, tokens };
-    }
-    return { online, title, ownTitle, name, mark, context, place: wholePlace(machine, contextParts), markKind, tokens };
-  };
+  const describe = (row: AgentRow) => describeAgent(row, compact, machines.length, rowTokens, t, autoLabels);
 
   const depths = (list: readonly AgentRow[]): Map<AgentRow, number> => {
     const depth = new Map<AgentRow, number>();
@@ -660,13 +862,17 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   };
   const foldHelpers = settings.foldHelpers && !filter.active;
   const [openHelpers, setOpenHelpers] = useState(loadOpenHelpers);
-  const { restDepths, restLines, helpersOf, foldedHelpers } = useMemo(() => {
+  // Structural tree layout (independent of selectedPaneId/selectedMachineId so clicking an agent does not recompute geometry for all agents).
+  const structuralTree = useMemo(() => {
     const restDepths = new Map<AgentRow, number>();
-    const restLines = new Map<AgentRow, { more: boolean; through: boolean }>();
+    const baseRestLines = new Map<AgentRow, { more: boolean; through: boolean }>();
     const helpersOf = new Map<AgentRow, AgentRow[]>();
-    const foldedHelpers = new Set<AgentRow>();
-    for (const list of [...shownNamed ? shownNamed.map((group) => group.rows) : shownGroups ? shownGroups.map((group) => group.rows) : [shownPeople], parts.background]) {
+    const baseFoldedHelpers = new Set<AgentRow>();
+    const lists = [...shownNamed ? shownNamed.map((group) => group.rows) : shownGroups ? shownGroups.map((group) => group.rows) : [shownPeople], parts.background];
+    const listDepthsByList = new Map<readonly AgentRow[], Map<AgentRow, number>>();
+    for (const list of lists) {
       const listDepths = depths(list);
+      listDepthsByList.set(list, listDepths);
       for (const [row, depth] of listDepths) restDepths.set(row, depth);
       if (foldHelpers) {
         let agent: AgentRow | undefined;
@@ -675,15 +881,33 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
           if (agent === undefined) continue;
           helpersOf.set(agent, [...helpersOf.get(agent) ?? [], row]);
           const open = openHelpers.includes(sidebarPinKey(agent.machine.id, agent.entry.pane.pane_id));
-          const selected = row.machine.id === selectedMachineId && row.entry.pane.pane_id === selectedPaneId;
-          if (!open && !selected && agentGroup(rowStatus(row)) !== "blocked") foldedHelpers.add(row);
+          if (!open && agentGroup(rowStatus(row)) !== "blocked") baseFoldedHelpers.add(row);
         }
       }
-      const shown = list.filter((row) => !foldedHelpers.has(row));
-      for (const [row, line] of treeLines(shown, listDepths)) restLines.set(row, line);
+      const shown = list.filter((row) => !baseFoldedHelpers.has(row));
+      for (const [row, line] of treeLines(shown, listDepths)) baseRestLines.set(row, line);
     }
-    return { restDepths, restLines, helpersOf, foldedHelpers };
-  }, [parts, shownPeople, shownGroups, shownNamed, foldHelpers, openHelpers, selectedMachineId, selectedPaneId, rowStatus]);
+    return { restDepths, baseRestLines, helpersOf, baseFoldedHelpers, lists, listDepthsByList };
+  }, [parts, shownPeople, shownGroups, shownNamed, foldHelpers, openHelpers, rowStatus]);
+  const { restDepths, helpersOf } = structuralTree;
+  // Fast-path selection overlay: O(1) identity return whenever the selected row is not a folded helper.
+  const { foldedHelpers, restLines } = useMemo(() => {
+    const selectedRow = selectedPaneId === null ? undefined : allRowsByKey.get(sidebarPinKey(selectedMachineId, selectedPaneId));
+    if (selectedRow === undefined || !structuralTree.baseFoldedHelpers.has(selectedRow)) {
+      return { foldedHelpers: structuralTree.baseFoldedHelpers, restLines: structuralTree.baseRestLines };
+    }
+    const nextFolded = new Set(structuralTree.baseFoldedHelpers);
+    nextFolded.delete(selectedRow);
+    const nextLines = new Map(structuralTree.baseRestLines);
+    for (const list of structuralTree.lists) {
+      if (!list.includes(selectedRow)) continue;
+      const listDepths = structuralTree.listDepthsByList.get(list)!;
+      const shown = list.filter((row) => !nextFolded.has(row));
+      for (const [row, line] of treeLines(shown, listDepths)) nextLines.set(row, line);
+      break;
+    }
+    return { foldedHelpers: nextFolded, restLines: nextLines };
+  }, [structuralTree, allRowsByKey, selectedMachineId, selectedPaneId]);
   // one line, Waiting first: the families above the resting line and the rows under it. A helper stays with the agent
   // that started it (a family is above the line while any of it is). A row under the line that starts to wait, work or
   // finish while the list is held keeps its place and shows through the closed fold, as the selected row does: the line
@@ -727,14 +951,14 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     const workingCount = states.filter((state) => state === "working").length;
     const more = helpers.some((row) => !foldedHelpers.has(row));
     const helpersOfTitle = t("Helpers of {title}", { title: describe(agentRow).title });
-    return <li className="agent-helpers" key={`helpers:${key}`} data-helpers-of={key} data-more={more ? "" : undefined} hidden={hidden || undefined}>
-      <button type="button" className="agent-helpers-toggle" aria-expanded={open} title={helpersOfTitle} onClick={() => toggleHelpers(key)}>
-        {open ? <ChevronDown className="agent-section-caret" aria-hidden="true" /> : <ChevronRight className="agent-section-caret" aria-hidden="true" />}
-        <span className="agent-helpers-name" aria-hidden="true">{t("Helpers")}</span>
+    return <li className="agent-helpers relative" key={`helpers:${key}`} data-helpers-of={key} data-more={more ? "" : undefined} hidden={hidden || undefined}>
+      <button type="button" className="agent-helpers-toggle flex items-center gap-[var(--space-1)] w-full min-h-[var(--side-row)] py-0 pr-0 pl-[var(--space-6)] border-0 rounded-md bg-transparent text-text-dim text-xs leading-[var(--lh-tight)] text-left cursor-pointer focus-visible:outline-offset-[calc(var(--ring-offset)*-1)] hover:bg-[var(--side-hover)] hover:text-text" aria-expanded={open} title={helpersOfTitle} onClick={() => toggleHelpers(key)}>
+        {open ? <ChevronDown className={cn(SECTION_CARET_CLASS, "me-0")} aria-hidden="true" /> : <ChevronRight className={cn(SECTION_CARET_CLASS, "me-0")} aria-hidden="true" />}
+        <span className="agent-helpers-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap" aria-hidden="true">{t("Helpers")}</span>
         <span className="visually-hidden">{helpersOfTitle}</span>
-        {blockedCount > 0 && <span className="agent-named-group-dot" data-state="blocked" title={t("{count} need you", { count: blockedCount })}><span className="visually-hidden">{t("{count} need you", { count: blockedCount })}</span></span>}
-        {workingCount > 0 && <span className="agent-named-group-dot" data-state="working" title={t("{count} working", { count: workingCount })}><span className="visually-hidden">{t("{count} working", { count: workingCount })}</span></span>}
-        <span className="agent-section-count">{helpers.length}</span>
+        {blockedCount > 0 && <span className="agent-named-group-dot flex-none w-[var(--space-2)] h-[var(--space-2)] rounded-full bg-status-blocked" data-state="blocked" title={t("{count} need you", { count: blockedCount })}><span className="visually-hidden">{t("{count} need you", { count: blockedCount })}</span></span>}
+        {workingCount > 0 && <span className="agent-named-group-dot flex-none w-[var(--space-2)] h-[var(--space-2)] rounded-full bg-status-working" data-state="working" title={t("{count} working", { count: workingCount })}><span className="visually-hidden">{t("{count} working", { count: workingCount })}</span></span>}
+        <span className={cn(SECTION_COUNT_CLASS, "text-meta")}>{helpers.length}</span>
       </button>
     </li>;
   };
@@ -750,63 +974,23 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     const { pane, agent } = entry;
     const depth = Math.min(2, restDepths.get(row) ?? 0);
     const line = restLines.get(row);
-    const parentRow = depth > 0 ? allRows.find((candidate) => candidate.machine.id === machine.id && candidate.entry.pane.pane_id === pane.parent_pane_id) : undefined;
+    const parentRow = depth > 0 && pane.parent_pane_id !== undefined ? allRowsByKey.get(sidebarPinKey(machine.id, pane.parent_pane_id)) : undefined;
     const selected = machine.id === selectedMachineId && pane.pane_id === selectedPaneId;
     const picked = picks.has(sidebarPinKey(machine.id, pane.pane_id)) && pickable(row);
     const filterContext = filter.active && machineFilter(filter, machine.id)?.matchedPanes.has(pane.pane_id) !== true;
-    const { online, title, ownTitle, name, mark, context, place, markKind, tokens } = describe(row);
-    const spoken = [title, markKind, ...(depth > 0 ? [] : [name, ...context.split(" · ")])];
-    const missingContext = [entry.canonicalAgent, entry.workspace.label, machine.name].filter((part) => part && !spoken.includes(part)).join(" · ");
-    const blocked = online ? blockedNote(pane, t) : null;
-    const blockedShort = online ? blockedLabel(pane, t) : null;
+    const online = machineOnline(machine);
     const startedBy = parentRow ? t("Started by {name}", { name: describe(parentRow).title }) : null;
     const status = online ? activity.status(machine.id, pane) : undefined;
-    const progress = online && pane.agent_progress !== undefined && (status === "working" || status === "blocked") ? t("Progress {percent}%", { percent: pane.agent_progress }) : null;
     const stateGroup = agentGroup(status);
     const stateBegan = online ? reportedSince(pane, stateGroup) ?? stateSince(stamps, machine.id, pane.pane_id, pane.terminal_id, stampState(stateGroup)) : null;
     if (!hidden && stateBegan !== null) hasVisibleAge = true;
     const since = stateBegan === null ? null : stateAge(Math.max(0, now - stateBegan));
-    const tooltip = [...new Set([pane.pane_id, title, ownTitle, agent?.title?.trim(), place, machines.length === 1 ? machine.name : null, startedBy, blocked, progress, ...tokens, markKind, name, agent?.display_agent, pane.cwd, online ? null : stateWord(machine)].filter(Boolean))].join("\n");
     const pinKey = sidebarPinKey(machine.id, pane.pane_id);
-    const menuOpen = menu?.key === pinKey;
-    const toggleMenu = (anchor: HTMLElement, point?: { x: number; y: number }, previousFocus?: HTMLElement | null): void =>
-      setMenu(menuOpen ? null : { key: pinKey, anchor, point, previousFocus });
-    const stateSaid = group !== undefined && knownStatus(status) === group;
-    return <li className={`agent-item${selected ? " is-selected" : ""}${picked ? " is-picked" : ""}${online ? "" : " is-offline"}${filterContext ? " is-filter-context" : ""}`} key={paneStorageId(machine.id, pane.pane_id)} data-machine={machine.id} data-pane={pane.pane_id} data-pin-key={pinKey} data-depth={depth > 0 ? depth : undefined} data-more={line?.more ? "" : undefined} data-through={line?.through ? "" : undefined} hidden={hidden || undefined}
-      data-state-said={stateSaid ? "" : undefined}
-      data-state-own={group !== undefined && !stateSaid ? "" : undefined}
-      onMouseDownCapture={(event) => { if (event.button === 2 || (event.button === 0 && (event.ctrlKey || event.metaKey || event.shiftKey))) event.preventDefault(); }}
-      onContextMenu={(event) => onRowContextMenu(event, toggleMenu)}>
-      <button type="button" className="agent-select agent-row" disabled={!online} aria-current={selected ? "true" : undefined} title={tooltip} onClick={(event) => {
-          // a touch carries no modifier: a tap opens the row as before
-          const toggle = isMacPlatform() ? event.metaKey : event.ctrlKey;
-          if (!watching && (toggle || event.shiftKey)) { pickRow(row, event.shiftKey); return; }
-          clearPicks();
-          onSelect(machine.id, pane.pane_id);
-        }}
-        // the keyboard's pick, as the pointer's: Cmd/Ctrl+Enter toggles the focused row, Shift+Enter picks up to it
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.altKey || event.nativeEvent.isComposing || watching) return;
-          if (!(event.shiftKey || (isMacPlatform() ? event.metaKey : event.ctrlKey))) return;
-          event.preventDefault();
-          pickRow(row, event.shiftKey);
-        }}
-        onPointerDown={(event) => { if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && online && !selected && pane.agent != null) pressPane?.(machine.id, pane.pane_id); }}
-        draggable={online}
-        onDragStart={(event) => {
-          event.dataTransfer.effectAllowed = "move";
-          event.dataTransfer.setData(PANE_DRAG_TYPE, paneDragData({ machineId: machine.id, paneId: pane.pane_id }));
-        }}>
-        {missingContext && <span className="visually-hidden">{missingContext} · </span>}
-        {picked && <span className="visually-hidden">{t("In selection")} · </span>}
-        <AgentRowBody mark={mark} markKind={markKind} title={title} name={name} context={context} tokens={tokens} backgroundTasks={online ? pane.background_tasks : 0} plan={online ? pane.plan : undefined} paneContext={online && settings.sidebarContext ? pane.context : undefined} status={status} note={filterContext && selected ? t("Selected") : null} muted={muted?.includes(paneMuteKey(machine.id, pane.pane_id)) === true} locked={locked.has(pinKey)} blockedNote={blocked} blockedLabel={blockedShort} progress={online ? pane.agent_progress : undefined} helper={depth > 0} since={since} />
-      </button>
-      <div className="agent-actions">
-        <button type="button" className="sidebar-row-action row-menu-toggle" aria-label={t("More for {title}", { title })} aria-haspopup={sheet ? "dialog" : "menu"} aria-expanded={menuOpen} onClick={(event) => toggleMenu(event.currentTarget)}>
-          <Ellipsis aria-hidden="true" />
-        </button>
-      </div>
-    </li>;
+    return <AgentItem key={paneStorageId(machine.id, pane.pane_id)} base={structuralRows.get(pinKey) ?? row} agent={agent} agentLabel={entry.agentLabel}
+      selected={selected} picked={picked} hidden={hidden} filterContext={filterContext} depth={depth} more={line?.more} through={line?.through}
+      count={machines.length} rowTokens={rowTokens} autoLabels={autoLabels} offlineWord={online ? null : stateWord(machine)} startedBy={startedBy}
+      status={status} group={group} since={since} muted={muted?.includes(paneMuteKey(machine.id, pane.pane_id)) === true} locked={locked.has(pinKey)}
+      watching={watching} actions={rowActions} menuOpen={menu?.key === pinKey} setMenu={setMenu} sheet={sheet} />;
   };
 
   const loading = machines.length === 0 || machines.some((machine) => machineOnline(machine) && machine.snapshot === null);
@@ -827,13 +1011,13 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
     const states = groupRows.map((row) => agentGroup(rowStatus(row)));
     const blockedCount = states.filter((state) => state === "blocked").length;
     const workingCount = states.filter((state) => state === "working").length;
-    return <li className="agent-named-group-label" key={`named:${foldKey}`} data-named-group={foldKey}>
-      <button type="button" className="agent-named-group-toggle" aria-expanded={!groupFolded} disabled={filter.active} onClick={() => toggleGroupFold(foldKey)}>
-        {groupFolded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
-        <span className="agent-named-group-name">{name ?? t("No group")}</span>
-        {blockedCount > 0 && <span className="agent-named-group-dot" data-state="blocked" title={t("{count} need you", { count: blockedCount })}><span className="visually-hidden">{t("{count} need you", { count: blockedCount })}</span></span>}
-        {workingCount > 0 && <span className="agent-named-group-dot" data-state="working" title={t("{count} working", { count: workingCount })}><span className="visually-hidden">{t("{count} working", { count: workingCount })}</span></span>}
-        <span className="agent-section-count">{groupRows.length}</span>
+    return <li className="agent-named-group-label group/ng" key={`named:${foldKey}`} data-named-group={foldKey}>
+      <button type="button" className={cn("agent-named-group-toggle min-h-[var(--side-row)] gap-[var(--space-1)] group-first/ng:mt-0 disabled:cursor-default hover:enabled:text-text", GROUP_TOGGLE_BASE)} aria-expanded={!groupFolded} disabled={filter.active} onClick={() => toggleGroupFold(foldKey)}>
+        {groupFolded ? <ChevronRight className={cn(SECTION_CARET_CLASS, "opacity-100 group-disabled:invisible")} aria-hidden="true" /> : <ChevronDown className={cn(SECTION_CARET_CLASS, "opacity-100 group-disabled:invisible")} aria-hidden="true" />}
+        <span className="agent-named-group-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{name ?? t("No group")}</span>
+        {blockedCount > 0 && <span className="agent-named-group-dot flex-none w-[var(--space-2)] h-[var(--space-2)] rounded-full bg-status-blocked" data-state="blocked" title={t("{count} need you", { count: blockedCount })}><span className="visually-hidden">{t("{count} need you", { count: blockedCount })}</span></span>}
+        {workingCount > 0 && <span className="agent-named-group-dot flex-none w-[var(--space-2)] h-[var(--space-2)] rounded-full bg-status-working" data-state="working" title={t("{count} working", { count: workingCount })}><span className="visually-hidden">{t("{count} working", { count: workingCount })}</span></span>}
+        <span className={cn(SECTION_COUNT_CLASS, "text-[length:inherit]")}>{groupRows.length}</span>
       </button>
     </li>;
   };
@@ -854,10 +1038,10 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
       const groupFolded = !filter.active && stateFolds.includes(group);
       return [
         <li className="agent-group-label" key={`group:${group}`} data-group={group}>
-          <button type="button" className="agent-group-toggle" aria-expanded={!groupFolded} disabled={filter.active} onClick={() => toggleStateFold(group)}>
-            {groupFolded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
-            <span className="agent-group-name">{groupLabel(group, t)}</span>
-            <span className="agent-group-count">{groupRows.length}</span>
+          <button type="button" className={cn("agent-group-toggle min-h-[var(--pointer-target)] text-left disabled:cursor-default focus-visible:outline-offset-[calc(var(--ring-offset)*-1)] hover:enabled:text-text [@media(pointer:coarse)]:min-h-[var(--side-row)] [@media(pointer:coarse)]:mt-0 [@media(pointer:coarse)]:pt-[var(--space-4)]", GROUP_TOGGLE_BASE)} aria-expanded={!groupFolded} disabled={filter.active} onClick={() => toggleStateFold(group)}>
+            {groupFolded ? <ChevronRight className={cn(SECTION_CARET_CLASS, "group-disabled:invisible")} aria-hidden="true" /> : <ChevronDown className={cn(SECTION_CARET_CLASS, "group-disabled:invisible")} aria-hidden="true" />}
+            <span className={cn("agent-group-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap", GROUP_INK_CLASS[group])}>{groupLabel(group, t)}</span>
+            <span className="agent-group-count flex-none ml-[var(--space-2)] font-[var(--fw-regular)] tabular-nums">{groupRows.length}</span>
           </button>
         </li>,
         // a held row whose state changed during the hold, to a group that is open, shows through the fold it is held
@@ -865,12 +1049,12 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
         ...groupRows.flatMap((row) => listItems([row], groupFolded && !isSelected(row) && !shownThrough(row), group)),
       ];
     }) : underLine !== null ? [...listItems(underLine.active),
-        ...!restingLine ? [] : [<li className="agent-background-label agent-resting-label" key="resting">
-          <button type="button" className="agent-background-toggle" aria-expanded={restingShown} onClick={() => {
+        ...!restingLine ? [] : [<li className="agent-background-label agent-resting-label group/bg" key="resting">
+          <button type="button" className={cn("agent-background-toggle min-h-[var(--side-row)] group-first/bg:mt-0 hover:text-text", GROUP_TOGGLE_BASE)} aria-expanded={restingShown} onClick={() => {
             if (filter.active) { setRestingFilterOpen(!restingShown); return; }
             toggleResting();
           }}>
-            {restingShown ? <ChevronDown className="agent-section-caret" aria-hidden="true" /> : <ChevronRight className="agent-section-caret" aria-hidden="true" />}
+            {restingShown ? <ChevronDown className={SECTION_CARET_CLASS} aria-hidden="true" /> : <ChevronRight className={SECTION_CARET_CLASS} aria-hidden="true" />}
             <span>{t("+{n} ready", { n: underLine.count })}</span>
           </button>
         </li>],
@@ -929,39 +1113,39 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
   };
   const [sortMenu, setSortMenu] = useState<HTMLElement | null>(null);
   const closeSortMenu = useCallback(() => setSortMenu(null), []);
-  return <section ref={sectionRef} onPointerEnter={() => setPointerIn(true)} onPointerLeave={() => setPointerIn(false)} onTouchEnd={holdAfterTouch} onTouchCancel={holdAfterTouch} onFocus={(event) => { setFocusIn(true); heldFocus.current = event.target; }} onBlur={(event) => { forgetFocus(event.target); if (!(typeof Node === "function" && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocusIn(false); }} className={`agents-sidebar${folded ? " is-collapsed" : ""}${rows.length === 0 ? " is-empty" : ""}${oneLine ? " is-one-line is-compact" : ""}`} aria-label={t("Agents")}>
-    {!alone && <button type="button" className="agent-section-toggle sidebar-section-label" aria-expanded={!folded} aria-controls={listId} onClick={() => {
+  return <section ref={sectionRef} onPointerEnter={() => setPointerIn(true)} onPointerLeave={() => setPointerIn(false)} onTouchEnd={holdAfterTouch} onTouchCancel={holdAfterTouch} onFocus={(event) => { setFocusIn(true); heldFocus.current = event.target; }} onBlur={(event) => { forgetFocus(event.target); if (!(typeof Node === "function" && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFocusIn(false); }} className={cn("agents-sidebar flex flex-col pt-[var(--space-2)] px-[var(--side-gutter)] pb-0 [--agent-since-w:calc(var(--fs-meta)*2.5+2*var(--space-1))]", !alone && "relative", folded && "is-collapsed", rows.length === 0 && "is-empty", oneLine && "is-one-line is-compact [@media(pointer:fine)]:[--side-row:calc(var(--control-h)-var(--space-1)-var(--hairline)*2)]")} aria-label={t("Agents")}>
+    {!alone && <button type="button" className="agent-section-toggle sidebar-section-label flex items-center flex-none w-full min-w-0 min-h-[var(--side-row)] m-0 py-0 pl-0 pr-[var(--side-action)] border-0 rounded-md bg-transparent text-text-dim text-sm font-[var(--fw-regular)] leading-[var(--lh-tight)] text-left cursor-pointer focus-visible:outline-offset-[calc(var(--ring-offset)*-1)] hover:text-text" aria-expanded={!folded} aria-controls={listId} onClick={() => {
       if (filter.active) { setFilterFold(!folded); return; }
       setCollapsed(!collapsed);
       try { window.localStorage.setItem(FOLD_KEY, collapsed ? "0" : "1"); } catch {}
     }}>
-      {folded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
+      {folded ? <ChevronRight className={SECTION_CARET_CLASS} aria-hidden="true" /> : <ChevronDown className={SECTION_CARET_CLASS} aria-hidden="true" />}
       <span>{t("Agents")}</span>
-      {allRows.length > 0 && !compact && <span className="agent-section-count">{allRows.length}</span>}
+      {allRows.length > 0 && !compact && <span className={cn(SECTION_COUNT_CLASS, "text-meta")}>{allRows.length}</span>}
     </button>}
     {/* the list's sort, the choices of Settings → Agents order with Name and a direction: at the end of the list's head */}
-    {!alone && <button type="button" className="sidebar-row-action agent-sort-toggle" aria-label={t("Sort agents")} title={t("Sort agents")} aria-haspopup={sheet ? "dialog" : "menu"} aria-expanded={sortMenu !== null}
+    {!alone && <button type="button" className="sidebar-row-action agent-sort-toggle absolute top-[var(--space-2)] right-[var(--side-gutter)]" aria-label={t("Sort agents")} title={t("Sort agents")} aria-haspopup={sheet ? "dialog" : "menu"} aria-expanded={sortMenu !== null}
       onClick={(event) => setSortMenu(sortMenu === null ? event.currentTarget : null)}><ArrowDownUp aria-hidden="true" /></button>}
-    <div ref={listRef} className="agent-list-contents" id={listId} hidden={folded}>
-      <p className={shownEmpty === null ? "visually-hidden" : "agent-empty"} role="status">{shownEmpty}</p>
+    <div ref={listRef} className={cn("agent-list-contents relative min-h-0 overflow-y-auto overscroll-contain scroll-pb-[var(--space-4)]", rows.length === 0 ? "flex-none" : "flex-auto", folded && "hidden")} id={listId} hidden={folded}>
+      <p className={shownEmpty === null ? "visually-hidden" : "agent-empty m-0 py-[var(--space-2)] pr-[var(--space-2)] pl-[var(--side-box)] text-text-dim text-sm"} role="status">{shownEmpty}</p>
       {rows.length > 0 && <>
         {split.pinned.length > 0 && <>
-          <p className="sidebar-pinned-label" aria-hidden="true"><span><Pin />{t("Pinned")}</span></p>
-          <ul className="agent-list agent-list-pinned sidebar-pinned" aria-label={t("Pinned")}>{pinnedItems}</ul>
+          <p className={PINNED_LABEL_CLASS} aria-hidden="true"><span className={PINNED_LABEL_SPAN_CLASS}><Pin />{t("Pinned")}</span></p>
+          <ul className={cn(AGENT_LIST_CLASS, "agent-list-pinned", PINNED_LIST_CLASS)} aria-label={t("Pinned")}>{pinnedItems}</ul>
         </>}
-        {(parts.people.length > 0 || parts.background.length > 0) && <ul className={`agent-list${groups || named ? " agent-list-grouped" : ""}`}>
+        {(parts.people.length > 0 || parts.background.length > 0) && <ul className={cn(AGENT_LIST_CLASS, (groups || named) && "agent-list-grouped")}>
           {/* one array of children: React moves a keyed row only among the siblings of its own array */}
           {[...peopleItems,
           ...parts.background.length === 0 ? [] : [
-            <li className="agent-background-label" key="background">
-              <button type="button" className="agent-background-toggle" aria-expanded={!backgroundFolded} onClick={() => {
+            <li className="agent-background-label group/bg" key="background">
+              <button type="button" className={cn("agent-background-toggle min-h-[var(--side-row)] group-first/bg:mt-0 hover:text-text", GROUP_TOGGLE_BASE)} aria-expanded={!backgroundFolded} onClick={() => {
                 if (filter.active) { setBackgroundFilterFold(!backgroundFolded); return; }
                 setBackgroundCollapsed(!backgroundCollapsed);
                 try { window.localStorage.setItem(BACKGROUND_FOLD_KEY, backgroundCollapsed ? "0" : "1"); } catch {}
               }}>
-                {backgroundFolded ? <ChevronRight className="agent-section-caret" aria-hidden="true" /> : <ChevronDown className="agent-section-caret" aria-hidden="true" />}
+                {backgroundFolded ? <ChevronRight className={SECTION_CARET_CLASS} aria-hidden="true" /> : <ChevronDown className={SECTION_CARET_CLASS} aria-hidden="true" />}
                 {compact ? <span>{t("+{n} background", { n: parts.background.length })}</span>
-                  : <><span>{t("Background agents")}</span><span className="agent-section-count">{parts.background.length}</span></>}
+                  : <><span>{t("Background agents")}</span><span className={cn(SECTION_COUNT_CLASS, "text-[length:inherit]")}>{parts.background.length}</span></>}
               </button>
             </li>,
             ...backgroundItems,
@@ -986,4 +1170,4 @@ export function AgentSidebar({ machines, selectedMachineId, selectedPaneId, stat
         grouped: (name) => { if (groupFolds.includes(name)) toggleGroupFold(name); },
       })))} />}
   </section>;
-}
+});

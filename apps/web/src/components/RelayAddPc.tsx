@@ -1,11 +1,9 @@
-import "./RelayAddPc.css";
-
-import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { ChevronRight, type LucideIcon } from "lucide-react";
 
 import { useT, type Translate } from "../lib/i18n.ts";
 import { callNative, hasNativeMethod, hasNativePlugin } from "../lib/nativeApp.ts";
-import { ACCOUNT_PROVIDERS } from "../lib/account/store.ts";
+import { ACCOUNT_PROVIDERS } from "../../../../packages/account/store.ts";
 import { isLoopbackHost, tailnetHost } from "../lib/phone.ts";
 import { serverIdOfPath, serverScopePath } from "../lib/shellMode.ts";
 import { confirmOffline, navigatorOffline } from "../lib/useOffline.ts";
@@ -132,7 +130,7 @@ function pcPage(url: URL): string | null {
   return url.origin + serverScopePath(serverId) + url.hash;
 }
 
-/** the user code of an account service's link page, as a PC's sign-in checks it (lib/account/deviceSignIn.ts) */
+/** the user code of an account service's link page, as a PC's sign-in checks it (packages/account/deviceSignIn.ts) */
 const USER_CODE = /^[A-Z0-9-]{4,16}$/;
 
 /**
@@ -147,10 +145,10 @@ export function signInCode(url: URL): boolean {
 /** One way to add a PC, as a card: its icon, what it is and where it takes the person. */
 export function Way({ icon: Icon, title, sub, onClick, action, disabled = false }: { readonly icon: LucideIcon; readonly title: string; readonly sub: string; readonly onClick: () => void; readonly action: string; readonly disabled?: boolean }) {
   return (
-    <button type="button" className="relay-add-way" data-action={action} disabled={disabled} onClick={onClick}>
-      <span className="relay-add-way-icon"><Icon aria-hidden="true" /></span>
-      <span className="relay-add-way-text"><span className="relay-add-way-title">{title}</span><span className="relay-add-way-sub">{sub}</span></span>
-      <ChevronRight className="relay-add-way-chevron" aria-hidden="true" />
+    <button type="button" className="relay-add-way flex min-h-[calc(var(--touch-target)*1.75)] w-full cursor-pointer items-center gap-4 rounded-cta border border-border bg-panel p-4 text-start font-[inherit] text-text-strong disabled:cursor-default disabled:opacity-55" data-action={action} disabled={disabled} onClick={onClick}>
+      <span className="relay-add-way-icon grid size-[calc(var(--space-6)+var(--space-4))] flex-none place-items-center rounded-cta bg-bg [&>svg]:size-5"><Icon aria-hidden="true" /></span>
+      <span className="relay-add-way-text flex min-w-0 flex-1 flex-col"><span className="relay-add-way-title font-semibold">{title}</span><span className="relay-add-way-sub text-md text-text-dim">{sub}</span></span>
+      <ChevronRight className="relay-add-way-chevron size-4 flex-none text-text-dim" aria-hidden="true" />
     </button>
   );
 }
@@ -167,7 +165,7 @@ export function canScanQr(): boolean {
  * Scans a PC's QR code with the phone app's scanner and hands what it read to `take`; `failed`: the scanner could not
  * run (the camera refused). The plugin's own JS fills these defaults; the page calls the bridge without it (apps/mobile/web/connect.js).
  */
-export function scanQr(t: Translate, take: (url: URL | null) => void, failed: (cause: unknown) => void): void {
+function scanQr(t: Translate, take: (url: URL | null) => void, failed: (cause: unknown) => void): void {
   // the Android app asks for the camera itself first (HerdrShell camera): the scanner's own refusal is in English alone
   const camera = hasNativeMethod("HerdrShell", "camera") ? callNative<{ granted?: boolean }>("HerdrShell", "camera") : Promise.resolve({ granted: true });
   camera.then((answer) => {
@@ -215,9 +213,9 @@ export function OtherWayButton({ way, host, onClick }: { readonly way: string; r
   const label = t("Open {host}", { host });
   const at = label.indexOf(host);
   return (
-    <button type="button" className="btn relay-add-other-way-button" data-action="open-other-way" aria-label={`${label} (${way})`} onClick={onClick}>
-      <span className="phone-pc-tag">{way}</span>
-      <span className="relay-add-other-way-host">{at < 0 ? label : <>{label.slice(0, at)}{atDots(host)}{label.slice(at + host.length)}</>}</span>
+    <button type="button" className="btn relay-add-other-way-button h-auto min-h-[var(--touch-target)] max-w-full gap-2 py-2 text-start whitespace-normal" data-action="open-other-way" aria-label={`${label} (${way})`} onClick={onClick}>
+      <span className="phone-pc-tag flex-none rounded-sm border border-border px-1 text-xs text-text-dim">{way}</span>
+      <span className="relay-add-other-way-host min-w-0 wrap-anywhere">{at < 0 ? label : <>{label.slice(0, at)}{atDots(host)}{label.slice(at + host.length)}</>}</span>
     </button>
   );
 }
@@ -284,9 +282,9 @@ export function useAddressOpen(view = "page") {
   const { pending } = useOpening();
   // the public http address the person was just warned about: opening it again goes ahead
   const warned = useRef<string | null>(null);
-  // whether this opener is still on the page: a scan it started that answers later counts only then
-  const live = useRef(true);
-  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const choiceGeneration = useRef(0);
+  const dismiss = useCallback(() => { choiceGeneration.current++; setError(null); }, []);
+  useEffect(() => () => { choiceGeneration.current++; }, []);
   const failed = (cause: unknown): void => { setError(cause instanceof Error ? cause.message : String(cause)); };
   /** The app's open of `url`, as attempt `id`, where the app has it, until its deadline; what it ends on is said only while `id` is still the screen's. */
   const openNow = (url: URL, id: number, other: OtherWay | undefined): void => {
@@ -321,13 +319,15 @@ export function useAddressOpen(view = "page") {
    * so, the account service is asked first (confirmOffline), and an answer goes on with this same open. `other`: the
    * same PC by another way it is saved by, which an open that fails or is refused (Tailscale off) offers by name.
    */
-  const take = (url: URL | null, options: { readonly askTailscale?: boolean; readonly other?: OtherWay } = {}): void => {
+  const take = (url: URL | null, options: { readonly askTailscale?: boolean; readonly other?: OtherWay; readonly pairingLink?: boolean } = {}): void => {
+    const current = ++choiceGeneration.current;
+    if (options.pairingLink && !url?.hash.startsWith("#offer=")) { setError(t("Paste the full pairing link from the PC.")); return; }
     if (url === null) { setError(t("That is not an http or https address.")); return; }
     // known without the network: said before an offline device is told to connect
     if (signInCode(url)) { clearOutcome(); setError(t("That QR code signs a PC in to an Ovis account, and adds no PC here. To finish that sign-in, scan it with the phone's camera app.")); return; }
     if (navigatorOffline()) {
       void confirmOffline().then((offline) => {
-        if (!live.current) return;
+        if (choiceGeneration.current !== current) return;
         if (offline) { clearOutcome(); setError(offlineOpenText(t)); } else go(url, options);
       });
       return;
@@ -368,9 +368,12 @@ export function useAddressOpen(view = "page") {
       });
     });
   };
-  /** `run` with what a scan (or its failure) answers, only while this opener is still on the page */
-  const ifLive = <T,>(run: (value: T) => void) => (value: T): void => { if (live.current) run(value); };
-  return { error, setError, failed, cancel: stopAttempt, take, scanned: ifLive(take), ifLive, pending };
+  const startScan = (onFailure: (cause: unknown) => void): void => {
+    dismiss();
+    const current = choiceGeneration.current;
+    scanQr(t, (url) => { if (current === choiceGeneration.current) take(url); }, (cause) => { if (current === choiceGeneration.current) onFailure(cause); });
+  };
+  return { error, setError, failed, cancel: stopAttempt, take, startScan, dismiss, pending };
 }
 
 /** What this opener itself refused, in its own pane. */
@@ -390,16 +393,16 @@ export function OpenStatus({ view, anyView = false }: { readonly view: string; r
   const { pending, outcome: ended } = useOpening();
   if (pending !== null) {
     return (
-      <p className="relay-add-opening" role="status" data-opening="">
+      <p className="relay-add-opening m-0 flex items-center gap-2 text-sm text-text-dim [&>.boot-spinner]:size-4 [&>.boot-spinner]:flex-none [&>.boot-spinner]:border" role="status" data-opening="">
         <span className="boot-spinner" aria-hidden="true" />
-        <span className="relay-add-opening-text">{t("Opening {host}…", { host: pending.host })}</span>
+        <span className="relay-add-opening-text min-w-0 flex-1 wrap-anywhere">{t("Opening {host}…", { host: pending.host })}</span>
         {(pending.phase === "asking" || canStopOpen()) && <button type="button" className="btn btn-ghost" onClick={stopAttempt}>{t("Cancel")}</button>}
       </p>
     );
   }
   if (ended === null || !(anyView || ended.view === view)) return null;
   const other = ended.other && (
-    <div className="relay-add-other-way">
+    <div className="relay-add-other-way m-0 mb-4 flex">
       <OtherWayButton way={ended.other.way} host={ended.other.host} onClick={() => { const run = ended.other?.run; clearOutcome(); run?.(); }} />
     </div>
   );
@@ -411,8 +414,8 @@ export function TailscaleOff() {
   const t = useT();
   const [error, setError] = useState<string | null>(null);
   return (
-    <div className="connect-tailscale-off" role="alert" data-tailscale-off="">
-      <p className="relay-shell-copy">{t("Turn on Tailscale to connect")}</p>
+    <div className="connect-tailscale-off flex flex-col gap-3 [&>.relay-shell-copy]:m-0" role="alert" data-tailscale-off="">
+      <p className="relay-shell-copy m-0 text-md leading-[var(--lh-base)] text-text-dim text-pretty">{t("Turn on Tailscale to connect")}</p>
       {hasNativeMethod(SHELL, "openTailscale") && <button type="button" className="btn btn-primary" onClick={() => { setError(null); callNative(SHELL, "openTailscale").catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause))); }}>{t("Open Tailscale")}</button>}
       {error !== null && <p className="account-error">{error}</p>}
     </div>
@@ -428,29 +431,28 @@ export function OpenState({ open }: { readonly open: AddressOpen }) {
  * A PC's address in one field (`label` names it) and its submit button, then what opening it ended on; `open`: the
  * opener of a screen that has other ways to open a PC beside it, which then shows what opening ended on itself.
  */
-export function AddressForm({ label, placeholder, submit: submitLabel, labelShown = false, autoFocus = false, open, ssh = false }: {
+export function AddressForm({ label, placeholder, submit: submitLabel, labelShown = false, autoFocus = false, open, kind = "address" }: {
   readonly label: string; readonly placeholder: string; readonly submit: string; readonly labelShown?: boolean; readonly autoFocus?: boolean; readonly open?: AddressOpen;
-  /** an SSH login typed here goes to the phone app's own SSH screen (sshHandoff) */
-  readonly ssh?: boolean;
+  readonly kind?: "address" | "ssh" | "pairing-link";
 }) {
   const fieldId = useId();
   const own = useAddressOpen();
-  const { setError, failed, take } = open ?? own;
+  const { setError, failed, take, dismiss } = open ?? own;
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const typed = (event.currentTarget.elements.namedItem("address") as HTMLInputElement).value;
-    const login = ssh ? sshTarget(typed) : null;
+    const login = kind === "ssh" ? sshTarget(typed) : null;
     if (login !== null) { setError(null); openSshSetup(login).catch(failed); return; }
-    take(addressOf(typed));
+    take(addressOf(typed), { pairingLink: kind === "pairing-link" });
   };
   return (
     <>
-      <form className="relay-add-form" onSubmit={submit} noValidate>
-        {labelShown && <label className="relay-shell-field-label" htmlFor={fieldId}>{label}</label>}
-        <input id={fieldId} name="address" className="input" type="url" inputMode="url" {...(labelShown ? {} : { "aria-label": label })} placeholder={placeholder} autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="url" autoFocus={autoFocus} />
+      <form className="relay-add-form flex w-full flex-col gap-3" onSubmit={submit} noValidate>
+        {labelShown && <label className="relay-shell-field-label block text-start text-sm font-medium text-text-strong" htmlFor={fieldId}>{label}</label>}
+        <input id={fieldId} name="address" className="input" type="url" inputMode="url" {...(labelShown ? {} : { "aria-label": label })} placeholder={placeholder} autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete={kind === "pairing-link" ? "off" : "url"} onInput={kind === "pairing-link" ? dismiss : undefined} autoFocus={autoFocus} />
         <button type="submit" className="btn btn-primary">{submitLabel}</button>
       </form>
-      {open === undefined && <OpenState open={own} />}
+      {open === undefined && <OpenError open={own} />}
     </>
   );
 }

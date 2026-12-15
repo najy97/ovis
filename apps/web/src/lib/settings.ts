@@ -15,12 +15,11 @@ import { LOCALE_TAGS, setCurrentLanguage } from "./i18n/current.ts";
 import type { AlertPrefs } from "../../../../packages/protocol/notify-policy.ts";
 import { chatFontStack, sanitizeFontFamily } from "./fontFamily.ts";
 import { fontScale, uiFontStack } from "./typography.ts";
-import { sanitizeKeyBarItems, withControls, withHistoryKey, type KeyBarItem } from "./keyBar.ts";
+import { sanitizeKeyBarItems, withControls, withHistoryKey, withInputLineKey, withSendKey, type KeyBarItem } from "./keyBar.ts";
 import { applyThemeEntry, CUSTOM_ROWS_STORAGE_KEY, CUSTOM_THEMES_STORAGE_KEY, DARK_QUERY, DEFAULT_MARKDOWN_STYLE, defaultThemeSetting, MARKDOWN_STYLE_STORAGE_KEY, MARKDOWN_STYLES, readStoredAppearance, resolveTheme, savedMarkdownStyle, SETTINGS_STORAGE_KEY, THEMES_STORAGE_KEY, type MarkdownStyle, type ResolvedTheme, type ThemeSetting } from "./themeBoot.ts";
 import { DEFAULT_SETTINGS, isDictationLanguage, type Density, type DictationLanguage, type Palette, type SidebarLists, type Settings, type VoiceButton } from "./settings-model.ts";
 import { sanitizeFileFontBase, sanitizeKeyBarRevision, sanitizeSettings } from "./settings-sanitize.ts";
-// apps/web/src/lib/useTerminalMount.ts (w1-e2ee's until #6122 lands) keeps its one import line from here
-export type { Settings } from "./settings-model.ts";
+import { followSettings, RENDERER_KEY, storedChoice } from "./ghostty/rendererPick.ts";
 
 export { DEFAULT_MARKDOWN_STYLE, MARKDOWN_STYLE_STORAGE_KEY, MARKDOWN_STYLES, resolveTheme };
 export type { MarkdownStyle, ResolvedTheme, ThemeSetting };
@@ -57,7 +56,7 @@ type TelemetrySourceSettings = Omit<Settings,
   | "claudeLaunchModel" | "claudeLaunchEffort" | "codexLaunchModel" | "codexLaunchEffort"
   | "piApprovals" | "agentPermissions" | "agentModels"
   | "followHerdrFocus" | "sidebarPeek" | "sidebarBackgroundWorkspaces" | "codexDrag" | "composerArtifacts" | "composerPasteSend" | "composerAttachLongPaste" | "composerBtw" | "terminalMirrorWrap" | "sidebarFilter" | "sidebarContext" | "sidebarAgentTree" | "sidebarHideAgentsList" | "sidebarListSwitch" | "sidebarLists" | "foldHelpers" | "pcLoad"
-  | "expandThinking" | "foldWork" | "customThemes" | "markdownStyle" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "agentSort" | "terminalImages" | "terminalScrollbackMb" | "terminalAttachButton"
+  | "expandThinking" | "foldWork" | "customThemes" | "markdownStyle" | "autoTabNames" | "voiceEngine" | "agentGroups" | "agentGroupSort" | "agentSort" | "terminalImages" | "terminalScrollbackMb" | "predictiveEcho" | "predictiveEchoUnderline" | "terminalRenderer" | "terminalAttachButton"
   | "terminalKeyboardOnRequest" | "terminalFoldKeyBar" | "chatKeyRow" | "terminalDoubleTapPaste" | "keyBarHaptics" | "terminalSecretField" | "fileFontSize" | "fileFontBase" | "editTextFiles" | "reopenFileOnReturn" | "phoneTabs" | "workingStyle">;
 
 function differsFromDefault(value: unknown, defaultValue: unknown): boolean {
@@ -134,6 +133,9 @@ export const SETTING_SCOPE = {
   terminalWheelSpeed: "device", terminalFontFamily: "device", paneClipboard: "device", releasePaneAway: "device",
   terminalImages: "device",
   terminalScrollbackMb: "device",
+  predictiveEcho: "device",
+  predictiveEchoUnderline: "device",
+  terminalRenderer: "device",
   terminalAttachButton: "device",
   terminalKeyboardOnRequest: "device",
   terminalFoldKeyBar: "device",
@@ -270,6 +272,8 @@ export const FOLD_WORK_STORAGE_KEY = "ovis:fold-work";
  *  false included, so a false there was not a choice; a true there was, and is still read. */
 export const TERMINAL_IMAGES_STORAGE_KEY = "ovis:terminal-pictures";
 export const TERMINAL_SCROLLBACK_STORAGE_KEY = "ovis:terminal-scrollback-mb";
+export const PREDICTIVE_ECHO_STORAGE_KEY = "ovis:terminal-predictive-echo";
+export const PREDICTIVE_ECHO_UNDERLINE_STORAGE_KEY = "ovis:terminal-predictive-echo-underline";
 const LEGACY_TERMINAL_IMAGES_STORAGE_KEY = "ovis:terminal-images";
 export const TERMINAL_ATTACH_BUTTON_STORAGE_KEY = "ovis:terminal-attach-button";
 export const TERMINAL_KEYBOARD_ON_REQUEST_STORAGE_KEY = "ovis:terminal-keyboard-on-request";
@@ -284,6 +288,9 @@ export const KEY_BAR_STORAGE_KEY = "ovis:key-bar";
 export const KEY_BAR_OWN_STORAGE_KEY = "ovis:key-bar-own";
 /** monotonic revision bumped on each save that changes the key bar or My keys, under its own key so an older tab cannot drop it */
 export const KEY_BAR_REVISION_STORAGE_KEY = "ovis:key-bar-revision";
+/** marks that this device has saved a key bar since the Send control existed, under its own key so an older tab cannot re-add a removed Send */
+export const KEY_BAR_SEND_STORAGE_KEY = "ovis:key-bar-send";
+const KEY_BAR_INPUT_LINE_STORAGE_KEY = "ovis:key-bar-input-line";
 export const CHAT_KEY_ROW_STORAGE_KEY = "ovis:chat-key-row";
 export const TERMINAL_DOUBLE_TAP_PASTE_STORAGE_KEY = "ovis:terminal-double-tap-paste";
 export const KEY_BAR_HAPTICS_STORAGE_KEY = "ovis:key-bar-haptics";
@@ -334,22 +341,36 @@ function readKeyBar(fallback: Pick<Settings, "keyBarItems" | "keyBarCustomItems"
   const keyBarRevision = sanitizeKeyBarRevision(readStorageJson(KEY_BAR_REVISION_STORAGE_KEY));
   const stored = readStorageJson(KEY_BAR_STORAGE_KEY);
   const withAllControls = (items: KeyBarItem[] | null): KeyBarItem[] | null => items === null ? null : withControls(items);
+  const withSend = (items: KeyBarItem[] | null): KeyBarItem[] | null => items === null ? null : withSendKey(items);
   if (typeof stored !== "object" || stored === null || !Array.isArray((stored as { items?: unknown }).items)) {
-    return { keyBarItems: withControls(withHistoryKey(fallback.keyBarItems)), keyBarCustomItems: withAllControls(fallback.keyBarCustomItems), keyBarOwnKeys, keyBarRevision };
+    return { keyBarItems: withInputLineKey(withSendKey(withControls(withHistoryKey(fallback.keyBarItems)))), keyBarCustomItems: withSend(withAllControls(fallback.keyBarCustomItems)), keyBarOwnKeys, keyBarRevision };
   }
   const { keyBarItems, keyBarCustomItems } = sanitizeSettings({ keyBarItems: (stored as { items: unknown }).items, keyBarCustomItems: (stored as { custom?: unknown }).custom });
   const marked = (stored as { history?: unknown }).history === true;
   const controlled = (stored as { controls?: unknown }).controls === true;
+  const hasSend = (stored as { send?: unknown }).send === true || readStorageJson(KEY_BAR_SEND_STORAGE_KEY) === true;
+  const hasInputLine = (stored as { inputLine?: unknown }).inputLine === true || readStorageJson(KEY_BAR_INPUT_LINE_STORAGE_KEY) === true;
   const mirror = plainKeyBarItems(keyBarItems);
   const olderEdit = barInMain && JSON.stringify(mirror) !== JSON.stringify(plainKeyBarItems(fallback.keyBarItems));
   const items = olderEdit ? fallback.keyBarItems : keyBarItems;
   const withHistory = marked ? items : withHistoryKey(items);
+  const withControlsApplied = controlled && !olderEdit ? withHistory : withControls(withHistory);
+  const customWithControls = controlled ? keyBarCustomItems : withAllControls(keyBarCustomItems);
+  const withSendApplied = hasSend && !olderEdit ? withControlsApplied : withSendKey(withControlsApplied);
   return {
-    keyBarItems: controlled && !olderEdit ? withHistory : withControls(withHistory),
-    keyBarCustomItems: controlled ? keyBarCustomItems : withAllControls(keyBarCustomItems),
+    keyBarItems: hasInputLine && !olderEdit ? withSendApplied : withInputLineKey(withSendApplied),
+    keyBarCustomItems: hasSend ? customWithControls : withSend(customWithControls),
     keyBarOwnKeys,
     keyBarRevision,
   };
+}
+
+function readStorageRaw(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 function readStorageJson(key: string): unknown {
@@ -410,6 +431,10 @@ const SEPARATE_STORAGE_KEYS: readonly (readonly [keyof Settings, string])[] = [
   ["sidebarLists", SIDEBAR_LISTS_STORAGE_KEY],
   ["terminalImages", TERMINAL_IMAGES_STORAGE_KEY],
   ["terminalScrollbackMb", TERMINAL_SCROLLBACK_STORAGE_KEY],
+  ["predictiveEcho", PREDICTIVE_ECHO_STORAGE_KEY],
+  ["predictiveEchoUnderline", PREDICTIVE_ECHO_UNDERLINE_STORAGE_KEY],
+  // the key the renderer reads as a terminal opens (lib/ghostty/webgl/host.ts)
+  ["terminalRenderer", RENDERER_KEY],
   ["terminalAttachButton", TERMINAL_ATTACH_BUTTON_STORAGE_KEY],
   ["terminalKeyboardOnRequest", TERMINAL_KEYBOARD_ON_REQUEST_STORAGE_KEY],
   ["terminalFoldKeyBar", TERMINAL_FOLD_KEY_BAR_STORAGE_KEY],
@@ -444,7 +469,7 @@ export function loadSettings(): Settings {
   const barInMain = typeof main === "object" && main !== null && (Array.isArray((main as Record<string, unknown>)["keyBarItems"]) || Array.isArray((main as Record<string, unknown>)["keyBarExtras"]));
   const merged = stored.themes === null ? settings : sanitizeSettings({ ...settings, ...stored.themes });
   const voiceLanguage = readStorageJson(VOICE_LANGUAGE_STORAGE_KEY);
-  const { agentGroups, agentGroupSort, agentSort, phoneTabs, workingStyle, keyBarCustomStyle, voiceEngine, sidebarLists, terminalScrollbackMb } = sanitizeSettings({
+  const { agentGroups, agentGroupSort, agentSort, phoneTabs, workingStyle, keyBarCustomStyle, voiceEngine, sidebarLists, terminalScrollbackMb, predictiveEcho } = sanitizeSettings({
     agentGroups: readStorageJson(AGENT_GROUPS_STORAGE_KEY),
     agentSort: readStorageJson(AGENT_SORT_STORAGE_KEY),
     sidebarLists: readStorageJson(SIDEBAR_LISTS_STORAGE_KEY),
@@ -454,6 +479,7 @@ export function loadSettings(): Settings {
     keyBarCustomStyle: readStorageJson(KEY_BAR_CUSTOM_STYLE_STORAGE_KEY),
     voiceEngine: readStorageJson(VOICE_ENGINE_STORAGE_KEY),
     terminalScrollbackMb: readStorageJson(TERMINAL_SCROLLBACK_STORAGE_KEY),
+    predictiveEcho: readStorageJson(PREDICTIVE_ECHO_STORAGE_KEY),
   });
   return {
     ...merged,
@@ -487,6 +513,9 @@ export function loadSettings(): Settings {
     sidebarListSwitch: readBool(SIDEBAR_LIST_SWITCH_STORAGE_KEY, DEFAULT_SETTINGS.sidebarListSwitch),
     terminalImages: readChosen(TERMINAL_IMAGES_STORAGE_KEY) ?? (readChosen(LEGACY_TERMINAL_IMAGES_STORAGE_KEY) === true ? true : null),
     terminalScrollbackMb,
+    predictiveEcho,
+    predictiveEchoUnderline: readBool(PREDICTIVE_ECHO_UNDERLINE_STORAGE_KEY, DEFAULT_SETTINGS.predictiveEchoUnderline),
+    terminalRenderer: storedChoice(readStorageRaw(RENDERER_KEY)),
     terminalAttachButton: readBool(TERMINAL_ATTACH_BUTTON_STORAGE_KEY, DEFAULT_SETTINGS.terminalAttachButton),
     terminalKeyboardOnRequest: readBool(TERMINAL_KEYBOARD_ON_REQUEST_STORAGE_KEY, DEFAULT_SETTINGS.terminalKeyboardOnRequest),
     terminalFoldKeyBar: readBool(TERMINAL_FOLD_KEY_BAR_STORAGE_KEY, DEFAULT_SETTINGS.terminalFoldKeyBar),
@@ -540,7 +569,9 @@ function writeSettings(settings: Settings): { saved: boolean; keyBarRevision: nu
     // the earlier key's true would come back under a reset to null
     if (window.localStorage.getItem(LEGACY_TERMINAL_IMAGES_STORAGE_KEY) !== null) window.localStorage.removeItem(LEGACY_TERMINAL_IMAGES_STORAGE_KEY);
     window.localStorage.setItem(ENTER_SENDS_STORAGE_KEY, JSON.stringify(mirrored.enterSends));
-    window.localStorage.setItem(KEY_BAR_STORAGE_KEY, JSON.stringify({ items: mirrored.keyBarItems, custom: mirrored.keyBarCustomItems, history: true, controls: true }));
+    window.localStorage.setItem(KEY_BAR_STORAGE_KEY, JSON.stringify({ items: mirrored.keyBarItems, custom: mirrored.keyBarCustomItems, history: true, controls: true, send: true, inputLine: true }));
+    window.localStorage.setItem(KEY_BAR_SEND_STORAGE_KEY, "true");
+    window.localStorage.setItem(KEY_BAR_INPUT_LINE_STORAGE_KEY, "true");
     window.localStorage.setItem(KEY_BAR_REVISION_STORAGE_KEY, JSON.stringify(keyBarRevision));
     main["keyBarItems"] = plainKeyBarItems(mirrored.keyBarItems);
     delete main["keyBarCustomItems"];
@@ -626,13 +657,20 @@ const SettingsContext = createContext<SettingsContextValue | null>(null);
 const SettingsRefContext = createContext<Readonly<{ current: Settings }> | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [settings, setSettings] = useState<Settings>(loadSettings);
+  // the renderer choice is handed to the terminals at once (rendererPick.ts): a terminal opened in this same commit
+  // mounts before this provider's effects run
+  const [settings, setSettings] = useState<Settings>(() => {
+    const loaded = loadSettings();
+    followSettings(loaded.terminalRenderer);
+    return loaded;
+  });
   // This tab's settings as of now. `update` and the storage handler advance it at once and then hand it to React to
   // draw: a change is never worked out in an updater, which React runs later, and twice under StrictMode.
   const held = useRef<Settings>(settings);
   const watchers = useRef(new Set<() => void>());
   const advance = useCallback((next: Settings): void => {
     held.current = next;
+    followSettings(next.terminalRenderer);
     setSettings(next);
     for (const changed of [...watchers.current]) changed();
   }, []);
@@ -641,18 +679,18 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const onStorage = (event: StorageEvent): void => {
-      if (event.storageArea !== window.localStorage || (event.key !== SETTINGS_STORAGE_KEY && event.key !== ENTER_SENDS_STORAGE_KEY && event.key !== VOICE_ENGINE_STORAGE_KEY && event.key !== VOICE_LANGUAGE_STORAGE_KEY && event.key !== PHONE_TABS_STORAGE_KEY && event.key !== WORKING_STYLE_STORAGE_KEY && event.key !== TERMINAL_SECRET_FIELD_STORAGE_KEY && event.key !== KEY_BAR_STORAGE_KEY && event.key !== KEY_BAR_OWN_STORAGE_KEY && event.key !== KEY_BAR_REVISION_STORAGE_KEY && event.key !== KEY_BAR_CUSTOM_STYLE_STORAGE_KEY && event.key !== SIDEBAR_LISTS_STORAGE_KEY && event.key !== SIDEBAR_LIST_SWITCH_STORAGE_KEY && event.key !== COMPOSER_ATTACH_LONG_PASTE_STORAGE_KEY && event.key !== null)) return;
+      if (event.storageArea !== window.localStorage || (event.key !== SETTINGS_STORAGE_KEY && event.key !== ENTER_SENDS_STORAGE_KEY && event.key !== VOICE_ENGINE_STORAGE_KEY && event.key !== VOICE_LANGUAGE_STORAGE_KEY && event.key !== PHONE_TABS_STORAGE_KEY && event.key !== WORKING_STYLE_STORAGE_KEY && event.key !== TERMINAL_SECRET_FIELD_STORAGE_KEY && event.key !== KEY_BAR_STORAGE_KEY && event.key !== KEY_BAR_OWN_STORAGE_KEY && event.key !== KEY_BAR_REVISION_STORAGE_KEY && event.key !== KEY_BAR_CUSTOM_STYLE_STORAGE_KEY && event.key !== SIDEBAR_LISTS_STORAGE_KEY && event.key !== SIDEBAR_LIST_SWITCH_STORAGE_KEY && event.key !== COMPOSER_ATTACH_LONG_PASTE_STORAGE_KEY && event.key !== RENDERER_KEY && event.key !== null)) return;
       // the recognition another tab chose: audio must not keep going where this tab last sent it; the phone's tab
       // placement is the device's, so a tab still open moves its row with the one that changed it; so does where a
-      // password is typed. The key bar is the device's as well: a tab still open draws the bar another tab
+      // password is typed, and what draws a terminal. The key bar is the device's as well: a tab still open draws the bar another tab
       // arranged, in the style it chose, and an edit made here is never made on a bar that tab has since changed; the
       // sidebar switch and its lists too, so a tab still open never keeps a choice it would not open with
       const loaded = loadSettings();
-      const { shortcutOverrides, enterSends, voiceEngine, voiceLanguage, phoneTabs, workingStyle, terminalSecretField, keyBarCustomStyle, keyBarRevision, sidebarLists, sidebarListSwitch, composerAttachLongPaste } = loaded;
+      const { shortcutOverrides, enterSends, voiceEngine, voiceLanguage, phoneTabs, workingStyle, terminalSecretField, keyBarCustomStyle, keyBarRevision, sidebarLists, sidebarListSwitch, composerAttachLongPaste, terminalRenderer } = loaded;
       // the arrays this tab holds stay the same ones while their keys are the same: an unrelated save redraws no bar
       const bar = <K extends "keyBarItems" | "keyBarCustomItems" | "keyBarOwnKeys">(key: K): Settings[K] =>
         JSON.stringify(loaded[key]) === JSON.stringify(held.current[key]) ? held.current[key] : loaded[key];
-      const taken = { shortcutOverrides, enterSends, voiceEngine, voiceLanguage, phoneTabs, workingStyle, terminalSecretField, keyBarCustomStyle, keyBarRevision, sidebarLists, sidebarListSwitch, composerAttachLongPaste, keyBarItems: bar("keyBarItems"), keyBarCustomItems: bar("keyBarCustomItems"), keyBarOwnKeys: bar("keyBarOwnKeys") };
+      const taken = { shortcutOverrides, enterSends, voiceEngine, voiceLanguage, phoneTabs, workingStyle, terminalSecretField, keyBarCustomStyle, keyBarRevision, sidebarLists, sidebarListSwitch, composerAttachLongPaste, terminalRenderer, keyBarItems: bar("keyBarItems"), keyBarCustomItems: bar("keyBarCustomItems"), keyBarOwnKeys: bar("keyBarOwnKeys") };
       stored.current = { ...stored.current, ...taken };
       advance({ ...held.current, ...taken });
     };

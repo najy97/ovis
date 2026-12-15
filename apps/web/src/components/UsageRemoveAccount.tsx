@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { ProviderUsage } from "../../../../packages/protocol/protocol.ts";
-import { ApiError, removeUsageAccount, restoreUsageAccount } from "../lib/api.ts";
+import { ApiError } from "@ovis/sdk/host";
+import { removeUsageAccount, restoreUsageAccount } from "../lib/api.ts";
 import { useT } from "../lib/i18n.ts";
 import { PROVIDER_NAME, RECORDER_NAME, usageName } from "../lib/usage.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -50,17 +51,17 @@ export function UsageRemovedAccounts({ removed }: { readonly removed: readonly P
       setBusy(false);
     }
   };
-  return <div ref={list} className="usage-removed">
-    <p className="usage-removed-title">{t("Removed from Ovis")}</p>
+  return <div ref={list} className="usage-removed flex flex-col gap-2">
+    <p className="usage-removed-title m-0 text-text-dim text-xs font-medium">{t("Removed from Ovis")}</p>
     <ul className="agents-accounts" aria-label={t("Removed from Ovis")}>
       {removed.map((usage) => {
         const name = usageName(usage);
         return <li key={usage.key} className="usage-accounts-row">
-          <span className="usage-accounts-account" title={usage.account ?? undefined}>{usage.account ?? PROVIDER_NAME[usage.id]}</span>
+          <span className="usage-accounts-account text-text text-sm" title={usage.account ?? undefined}>{usage.account ?? PROVIDER_NAME[usage.id]}</span>
           <button type="button" className="btn btn-ghost" aria-label={t("Restore {name}", { name })} disabled={busy} onClick={() => void restore(usage)}>{t("Restore")}</button>
         </li>;
       })}
     </ul>
-    {error && <p className="settings-hint account-error" role="alert">{error}</p>}
+    {error && <p className="settings-hint account-error text-status-blocked" role="alert">{error}</p>}
   </div>;
 }

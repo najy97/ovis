@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { LogOut, UserRound } from "lucide-react";
+import type { RowMenuItem } from "../components/RowMenu.tsx";
+import type { HostedSignIn } from "./account/hostedSignIn.ts";
+import { PROVIDER_NAMES } from "./account/providerNames.ts";
+import type { Translate } from "./i18n.ts";
 
 export type MoreGroup = "find" | "pane";
 
@@ -32,7 +37,7 @@ export function useMoreMenu(paneKey: string | null, paneMenuInMore: boolean, she
   return { more, toggleMore, closeMore, group, openGroup, closeGroup, paneActionsInMore: paneMenuInMore || (sheet && (more?.paneKey != null || group?.kind === "pane")) };
 }
 
-export function openGroupItems<T extends { divider?: boolean }>(kind: MoreGroup | null, sheet: boolean, find: T[], pane: T[]): T[] {
+export function openGroupItems<T extends { divider?: boolean | undefined }>(kind: MoreGroup | null, sheet: boolean, find: T[], pane: T[]): T[] {
   const items = !sheet ? [] : kind === "find" ? find : kind === "pane" ? pane : [];
   return items.map((item, index) => index === 0 ? { ...item, divider: false } : item);
 }
@@ -41,4 +46,12 @@ export function useGroupClosedWhenEmpty(menu: MoreMenu, empty: boolean): void {
   const gone = menu.group !== null && empty;
   const { closeGroup } = menu;
   useEffect(() => { if (gone) closeGroup(); }, [gone, closeGroup]);
+}
+
+export function hostedAccountItems(signIn: HostedSignIn | null, t: Translate, onAccount: () => void): RowMenuItem[] {
+  if (signIn === null) return [];
+  return [
+    { id: "account", label: t("Signed in with {provider}", { provider: PROVIDER_NAMES[signIn.provider] }), icon: UserRound, divider: true, run: onAccount },
+    { id: "sign-out", label: t("Sign out"), icon: LogOut, run: signIn.signOut },
+  ];
 }

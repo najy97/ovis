@@ -71,6 +71,9 @@ test("the GitHub job token given to release downloads is step-local and runs onl
             PTY_TREE: "${{ steps.pty-trees.outputs.pty }}",
             LAUNCHER_TREE: "${{ steps.pty-trees.outputs.launcher }}",
           } : {}),
+          ...(label === "ci.yml/browser-other/Pinned ffmpeg for the relay media run" ? {
+            FFMPEG_PREBAKED: "/opt/ffmpeg-static/b6.1.1/ffmpeg.gz",
+          } : {}),
         });
         actual.push([label, step.run?.trim()]);
       }
@@ -97,13 +100,17 @@ const otherUses = [
   "desktop-rollout.yml/plan/Work out the release's share",
   "desktop-rollout.yml/attach/Replace the release's update feeds",
   "desktop.yml/attach/Attach the desktop app to the release",
+  "metrics.yml/report/Update the daily throughput issue",
+  "metrics.yml/report/Update the weekly CI report issue",
   "pages.yml/current/Check the built commit is main's head",
   "pages.yml/deploy/Verify deployment SHA is current",
   "pty-sidecar-attach.yml/attach/Attach the Rust PTY host to the release",
+  "pty-sidecar-attach.yml/prepare/Stage the Rust PTY host for the release",
   "queue-flakes.yml/import/Fold pr-merge's flakes.log in",
   "queue-flakes.yml/import/Fold the old tracking issue in and close it",
   "queue-flakes.yml/record/Look for anything to record",
   "queue-flakes.yml/record/Record the run's flakes in the ledger",
+  "relay-deploy.yml/changes/Compare with the newest deploy's receipt",
   "soak.yml/admit/Ask the runners again",
   "release-validate.yml/reuse/Ask whether main's CI already passed this commit",
   "release-validate.yml/render/Find the last published Ovis release",

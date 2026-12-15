@@ -39,7 +39,7 @@ describe("a pending row's refusal note", () => {
         onSendNow: async (id) => { calls.push(["send", id]); }, onEdit: async (id) => { calls.push(["edit", id]); },
         onDiscard: async (id, displayOnly) => { calls.push([id, displayOnly]); },
       }));
-      expect(browser.container.querySelectorAll('[class="icon-button pending-message-action pending-message-send"]')).toHaveLength(0);
+      expect(browser.container.querySelectorAll(".pending-message-send")).toHaveLength(0);
       const discard = browser.one<HTMLButtonElement>('button[title="Discard saved copy"]');
       expect(discard.disabled).toBe(false);
       await act(async () => { discard.dispatchEvent(new browser.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }) as unknown as MouseEvent); });
@@ -48,6 +48,13 @@ describe("a pending row's refusal note", () => {
       settings.mockRestore();
     }
   });
+  it("offers Edit and Discard without Send now for an unverified first message (#6566)", () => {
+    const html = render("first_message_unverified", "Check Codex before sending.", ["en"]);
+    expect(html).not.toContain("pending-message-send");
+    expect(html).toContain('aria-label="Edit queued message: ls"');
+    expect(html).toContain('aria-label="Discard"');
+  });
+
   it("does not offer Edit on another tab's saved held copy", () => {
     const html = render("held_input", "held", ["en"], false);
     expect(html).not.toContain("Edit queued message");

@@ -7,7 +7,7 @@ import "./TabStrip.css";
 
 import type { HerdrPane, HerdrTab, PaneInfo, SessionSnapshot, WorkspaceInfo } from "../../../../packages/protocol/protocol.ts";
 import { MAX_LABEL_CHARS } from "../../../../packages/protocol/labels.ts";
-import { ApiError, routeMissing } from "../lib/api.ts";
+import { ApiError, routeMissing } from "@ovis/sdk/host";
 import { useFacesArrived } from "../lib/fontFaces.ts";
 import { focusWorkspaceListToggle } from "../lib/focus.ts";
 import { useT } from "../lib/i18n.ts";
@@ -28,7 +28,8 @@ import { SHEET_QUERY } from "../lib/sheets.ts";
 import { useTabReorder } from "../lib/useTabReorder.ts";
 import { knownStatus, paneStatus, rollupStatus, STATUS_WORD, type KnownStatus } from "../lib/status.ts";
 import { StatusMark } from "./StatusMark.tsx";
-import { useSidebarActivity } from "../lib/sidebarActivity.tsx";
+import { useSidebarStatus } from "../lib/sidebarActivity.tsx";
+import { RosterPanes, useRosterSnapshot, useRosterStore } from "../lib/rosterStore.ts";
 import { useSettings } from "../lib/settings.ts";
 import { AgentMark } from "./AgentMark.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -36,6 +37,28 @@ import { displayPaneTitle } from "./SidebarParts.tsx";
 import { RowMenu, type RowMenuItem } from "./RowMenu.tsx";
 import { paneDrag } from "../lib/paneDrag.ts";
 import { lastViewedPane, rememberViewedPane } from "../lib/lastViewedPane.ts";
+import { paneAfterClose } from "../lib/paneAfterClose.ts";
+import { optimisticRoster, useOptimisticSnapshot } from "../lib/optimisticRoster.ts";
+import { prefetchAgentKinds } from "../lib/dialogCache.ts";
+import { cancelHoverPrefetch, immediatePanePrefetch, scheduleHoverPrefetch, warmPaneSwitch } from "../lib/hoverPrefetch.ts";
+import { cn } from "./ui/cn.ts";
+
+const DOT_STATUS_COLOR: Partial<Record<KnownStatus, string>> = {
+  working: "text-status-working",
+  waiting: "text-status-working",
+  blocked: "text-status-blocked",
+  failed: "text-status-blocked",
+  done: "text-status-done",
+};
+
+const DROP_BEFORE_CLS =
+  "is-drop-before before:content-[''] before:absolute before:top-[var(--space-1)] before:bottom-[var(--space-1)] before:left-0 before:w-[var(--space-half)] before:bg-accent before:pointer-events-none";
+const DROP_AFTER_CLS =
+  "is-drop-after after:content-[''] after:absolute after:top-[var(--space-1)] after:bottom-[var(--space-1)] after:right-0 after:w-[var(--space-half)] after:bg-accent after:pointer-events-none";
+const TAB_MENU_TARGET_CLS =
+  "tab-strip-menu-target block overflow-hidden text-text text-meta font-medium text-ellipsis whitespace-nowrap [.row-sheet-head_&]:text-text-strong [.row-sheet-head_&]:text-md [.row-sheet-head_&]:font-semibold";
+const TOUCH_TARGET_CLS =
+  "[@media(pointer:coarse),(max-width:768px)]:w-[var(--touch-target)] [@media(pointer:coarse),(max-width:768px)]:h-[var(--touch-target)] [@media(pointer:coarse),(max-width:768px)]:min-w-[var(--touch-target)] [@media(pointer:coarse),(max-width:768px)]:min-h-[var(--touch-target)]";
 
 let focusHandoff: { workspaceId: string; wide: boolean; at: number } | null = null;
 const renameDraftStore = new Map<string, string>();
@@ -52,18 +75,18 @@ export interface TabStripProps {
   snapshot: SessionSnapshot;
   workspace: WorkspaceInfo;
   selectedPane: PaneInfo;
-  onSelectPane: (paneId: string) => void;
+  onSelectPane: (paneId: string, focusInput?: boolean) => void;
   /**
    * The user's picks of a pane so far, from anywhere on the page (App's `picks`), for the strip of the page's own
    * selection: a split view's other halves pick without it. A close answered after one opens nothing: herdr can publish
    * the tab's removal first, the page then takes this strip off and mounts another, and this strip's last open tab, the
    * closed one, no longer says what is open.
    */
-  picks?: RefObject<number>;
+  picks?: RefObject<number> | undefined;
   onNewTab: () => void;
   onNewTerminal: () => Promise<void>;
   onMoveToWorkspace?: (tabId: string, workspaceId: string) => Promise<void>;
-  paneActions?: (paneId: string) => RowMenuItem[];
+  paneActions?: ((paneId: string) => RowMenuItem[]) | undefined;
   panelId?: string;
   splitDrag?: boolean;
   renameRequest?: RenameRequest | null;
@@ -90,11 +113,13 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
   const t = useT();
   const { settings } = useSettings();
   const machineId = useMachineId();
-  const activity = useSidebarActivity();
+  const roster = useRosterStore();
+  const sidebarStatus = useSidebarStatus();
   // a tab holding a locked pinned agent (lib/paneLocks.ts) is closed from no button, key or click here
   const paneLocked = usePaneLocked(machineId);
   const pressPane = useContext(PanePressContext);
-  const { closeTab, renameTab, moveTab } = useMachineApi();
+  const { closeTab, fetchAgentKinds, renameTab, moveTab } = useMachineApi();
+  snapshot = useOptimisticSnapshot(machineId, snapshot);
   // the Herdr app's window owns this PC's tabs (lib/machineContext.tsx): no rename, no move, no other workspace
   // what the PC's herdr answers for its tabs (lib/machineContext.tsx): herdr-core never reorders them
   const { rename: renameOffered, move: moveOffered, arrange } = useAppLayout();
@@ -106,7 +131,7 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
   const cramped = useMediaQuery(CRAMPED_QUERY);
   const strip = useRef<HTMLDivElement>(null);
   const stripId = useId();
-  const [picker, setPicker] = useState<{ anchor: HTMLElement; tab: HerdrTab; point?: { x: number; y: number }; previousFocus: HTMLElement | null; touch: boolean; workspaces?: true; typing?: true } | null>(null);
+  const [picker, setPicker] = useState<{ anchor: HTMLElement; tab: HerdrTab; point?: { x: number; y: number } | undefined; previousFocus: HTMLElement | null; touch: boolean; workspaces?: true; typing?: true } | null>(null);
   // whether the press on the row came while a pane's field held the typing (a phone's keyboard up): read before the press moves the focus
   const typingAtPress = useRef(false);
   // the sample is the press's own: taken once by the menu that press opens, and never by a keyboard's activation
@@ -171,7 +196,9 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
     setPicker(null); setEditing(null); setConfirm(null); setSent(null); setError(null);
     refocus.current = null; closed.current = null;
   }, [owner]);
-  const panes = rosterPanes(snapshot.panes.filter((pane) => pane.workspace_id === workspace.workspace_id), selectedPane.pane_id);
+  const menuSnapshot = useOptimisticSnapshot(machineId, useRosterSnapshot(machineId, snapshot, picker !== null || moreAnchor !== null || sheet !== null));
+  const panes = rosterPanes(menuSnapshot.panes.filter((pane) => pane.workspace_id === workspace.workspace_id), selectedPane.pane_id);
+  const panesOf = (tab: HerdrTab): HerdrPane[] => panes.filter((pane) => pane.tab_id === tab.tab_id);
   // The snapshot order is authoritative; number identifies a tab and does not change on a move.
   const tabs = snapshot.tabs.filter((tab) => tab.workspace_id === workspace.workspace_id);
   // every tab still open on this PC: a tab moved to another workspace keeps its unfinished name
@@ -255,11 +282,12 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
   }, [splitDrag]);
   const firstLines = useSyncExternalStore(subscribeTabLabels, shownTabLabels, shownTabLabels);
   const placeOf = (tab: HerdrTab): number => tabs.findIndex((candidate) => candidate.tab_id === tab.tab_id) + 1;
-  // a tab herdr still names by its number shows a few words of its first message (#2019); never herdr's own label
-  const autoOf = (tab: HerdrTab): string | null => settings.autoTabNames
-    ? autoTabLabel(tab, panes.filter((pane) => pane.tab_id === tab.tab_id), machineId, firstLines, placeOf(tab)) : null;
   const givenName = (tab: HerdrTab): string => sent?.tabId === tab.tab_id ? sent.label : tabLabel(tab, t, placeOf(tab));
-  const nameOf = (tab: HerdrTab): string => sent?.tabId === tab.tab_id ? sent.label : autoOf(tab) ?? givenName(tab);
+  // a tab herdr still names by its number shows a few words of its first message (#2019); never herdr's own label
+  const nameOf = (tab: HerdrTab, own: readonly HerdrPane[] = panesOf(tab)): string => {
+    if (!settings.autoTabNames || sent?.tabId === tab.tab_id) return givenName(tab);
+    return autoTabLabel(tab, own, machineId, firstLines, placeOf(tab)) ?? givenName(tab);
+  };
 
   useEffect(() => {
     rememberViewedPane("tab", machineId, selectedPane.tab_id, selectedPane.pane_id);
@@ -446,9 +474,7 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
   const drawnNext = (index: number): boolean => inRow === null ? index + 1 < tabs.length : inRow.has(index + 1);
   if (moreAnchor && leftOut.length === 0) setMoreAnchor(null);
 
-  const panesOf = (tab: HerdrTab): PaneInfo[] => panes.filter((pane) => pane.tab_id === tab.tab_id);
-  const paneFor = (tab: HerdrTab): PaneInfo | undefined => {
-    const own = panesOf(tab);
+  const paneFor = (tab: HerdrTab, own: readonly HerdrPane[] = panesOf(tab)): HerdrPane | undefined => {
     const pick = (id: string | null | undefined) => (id ? own.find((pane) => pane.pane_id === id) : undefined);
     return pick(lastViewedPane("tab", machineId, tab.tab_id))
       ?? pick(snapshot.layouts?.find((layout) => layout.tab_id === tab.tab_id)?.focused_pane_id)
@@ -456,33 +482,37 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
       ?? own[0];
   };
 
-  // where a split tab shows one pane at a time, its open tab is that pane: the chip names it and wears its mark
-  const openPaneOf = (tab: HerdrTab): PaneInfo | null => soloPanes && tab.tab_id === selectedPane.tab_id && panesOf(tab).length > 1 ? selectedPane : null;
   // a name someone gave the tab is never covered
-  const chipName = (tab: HerdrTab): string => {
-    const open = openPaneOf(tab);
-    if (!open || sent?.tabId === tab.tab_id || customTabLabel(tab, placeOf(tab)) !== null) return nameOf(tab);
+  const chipName = (tab: HerdrTab, name: string, open: PaneInfo | undefined): string => {
+    if (!open || sent?.tabId === tab.tab_id || customTabLabel(tab, placeOf(tab)) !== null) return name;
     // the pane's own name first: a line learned from its terminal's first message never covers it
     return open.label?.trim() || (settings.autoTabNames ? autoTabLabel(tab, [open], machineId, firstLines, placeOf(tab)) : null) || displayPaneTitle(open);
   };
-  const agentOf = (tab: HerdrTab): PaneInfo["agent"] => paneFor(tab)?.agent ?? panesOf(tab).find((pane) => pane.agent)?.agent ?? null;
-  // the chip alone wears the open pane's mark: the tab sheet keeps the tab's own
-  const chipAgentOf = (tab: HerdrTab): PaneInfo["agent"] => {
-    const open = openPaneOf(tab);
-    return open ? open.agent ?? null : agentOf(tab);
+  const agentPaneOf = (tab: HerdrTab, own: readonly HerdrPane[]): HerdrPane | undefined => {
+    const opens = paneFor(tab, own);
+    return opens?.agent ? opens : own.find((candidate) => candidate.agent);
   };
-  // the agent's name as herdr shows it ("OmO" for omo), for the tab's spoken description
-  const agentNameOf = (tab: HerdrTab): string | null => {
-    const open = openPaneOf(tab);
-    if (open) return open.agent ? open.display_agent?.trim() || open.agent : null;
-    const opens = paneFor(tab);
-    const pane = opens?.agent ? opens : panesOf(tab).find((candidate) => candidate.agent);
-    return pane?.display_agent?.trim() || pane?.agent || null;
+  const statusOf = (own: readonly HerdrPane[]): KnownStatus => rollupStatus(own.map((pane) => sidebarStatus(machineId, pane)));
+  const statusMark = (status: KnownStatus, inSheet = false): ReactNode => {
+    const classicIdle = inSheet && settings.statusIndicators === "classic" && (status === "idle" || status === "unknown");
+    return (
+      <span
+        className={cn(
+          "tab-strip-dot inline-flex flex-none items-center justify-center",
+          !inSheet && (browserTabs || phoneRow) && "order-2 ml-auto",
+          settings.statusIndicators !== "classic" && "tab-strip-glyph",
+          classicIdle
+            ? "w-[var(--dot-size)] min-w-0 h-[var(--dot-size)] rounded-pill shadow-[inset_0_0_0_1.5px_var(--status-marker-idle)]"
+            : "min-w-[calc(var(--dot-size)+3px)] h-[calc(var(--dot-size)+3px)]",
+          DOT_STATUS_COLOR[status],
+        )}
+        data-status={status}
+        aria-hidden="true"
+      >
+        <StatusMark status={status} indicators={settings.statusIndicators} />
+      </span>
+    );
   };
-  const statusOf = (tab: HerdrTab): KnownStatus => rollupStatus(panesOf(tab).map((pane) => activity.status(machineId, pane as HerdrPane)));
-  const statusMark = (status: KnownStatus): ReactNode => <span className={`tab-strip-dot${settings.statusIndicators === "classic" ? "" : " tab-strip-glyph"}`} data-status={status} aria-hidden="true">
-    <StatusMark status={status} indicators={settings.statusIndicators} />
-  </span>;
   const busyStatus = (status: KnownStatus): boolean => status === "working" || status === "blocked" || status === "waiting" || status === "done" || status === "failed";
   const newTerminal = (): void => {
     setError(null);
@@ -509,27 +539,52 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
     });
   };
 
-  const close = async (tab: HerdrTab): Promise<void> => {
+  const close = (tab: HerdrTab): void => {
     const index = tabs.findIndex((candidate) => candidate.tab_id === tab.tab_id);
     const beside = tabs[index + 1] ?? tabs[index - 1];
     const key = JSON.stringify([machineId, workspace.workspace_id, tab.tab_id]);
     if (closing.current.has(key)) return;
     closing.current.add(key);
-    // Herdr can publish the removal before the HTTP acknowledgement arrives. The removal
-    // commit must already know where the disappearing tab's keyboard focus belongs.
     const focusAfterClose = beside ? { tabId: tab.tab_id, beside: beside.tab_id } : null;
-    const picked = picks?.current;
     if (focusAfterClose) closed.current = focusAfterClose;
-    try { await closeTab(tab.tab_id); }
-    catch (reason) {
-      if (closed.current === focusAfterClose) closed.current = null;
-      throw reason;
-    } finally { closing.current.delete(key); }
-    if (latest.current.machineId !== machineId || latest.current.workspaceId !== workspace.workspace_id) return;
-    if (!beside) { focusWorkspaceListToggle(); return; }
-    const pane = paneFor(beside);
-    if (latest.current.tabId === tab.tab_id && picks?.current === picked && pane) onSelectPane(pane.pane_id);
-    if (strip.current?.contains(document.activeElement) || document.activeElement === document.body) focusTab(beside.tab_id);
+    const beforeSnapshot = snapshot;
+    const besidePane = beside ? paneFor(beside) : undefined;
+    const stripFocused = Boolean(strip.current?.contains(document.activeElement) || document.activeElement === document.body);
+    const closingActive = latest.current.tabId === tab.tab_id;
+    const handle = optimisticRoster.tombstoneTab(machineId, tab.tab_id);
+    if (closingActive) {
+      if (beside && besidePane) {
+        onSelectPane(besidePane.pane_id);
+        if (stripFocused) focusTab(beside.tab_id);
+      } else if (!beside) {
+        const afterSnapshot = optimisticRoster.applyToSnapshot(machineId, beforeSnapshot);
+        const fallback = paneAfterClose(beforeSnapshot, afterSnapshot, selectedPane.pane_id, null, (scope, id) => lastViewedPane(scope, machineId, id));
+        if (fallback) onSelectPane(fallback, false);
+        focusWorkspaceListToggle();
+      }
+    } else if (beside && stripFocused) {
+      focusTab(beside.tab_id);
+    }
+    const pickedAfter = picks?.current;
+    void closeTab(tab.tab_id).then(
+      () => {
+        handle.commit();
+        // If a parent controlled snapshot did not apply the optimistic switch (e.g. standalone test), ensure selection settles unless user made a newer pick.
+        if (latest.current.machineId !== machineId || latest.current.workspaceId !== workspace.workspace_id) return;
+        if (beside && besidePane && latest.current.tabId === tab.tab_id && picks?.current === pickedAfter) {
+          onSelectPane(besidePane.pane_id);
+        }
+      },
+      (reason: unknown) => {
+        handle.rollback();
+        if (closed.current === focusAfterClose) closed.current = null;
+        if (latest.current.machineId === machineId && latest.current.workspaceId === workspace.workspace_id) {
+          setError(t("Close failed: {reason}", { reason: said(reason) }));
+        }
+      },
+    ).finally(() => {
+      closing.current.delete(key);
+    });
   };
   // every pane of the tab by id, the ones the strip leaves out of its list (a DAG viewer's) included
   const tabLocked = (tab: HerdrTab): boolean => snapshot.panes.some((pane) => pane.tab_id === tab.tab_id && paneLocked(pane.pane_id));
@@ -538,19 +593,20 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
   const requestClose = (tab: HerdrTab): void => {
     if (tabLocked(tab)) return;
     setError(null);
-    const own = snapshot.panes.filter((pane) => pane.tab_id === tab.tab_id);
+    const own = snapshot.panes.filter((pane) => pane.tab_id === tab.tab_id).map((pane) => roster.pane(machineId, pane));
+    const visible = rosterPanes(own, selectedPane.pane_id);
     const what = own.length === 1 && own[0] ? displayPaneTitle(own[0]) : t("{n} panes", { n: own.length });
     // a turn that waits on its background work would lose that work too
     // also one the strip draws at work while herdr still reads it at rest: the tab's own mark says it is
     const atWork = (status: KnownStatus): boolean => status === "working" || status === "blocked" || status === "waiting";
-    const busy = panesOf(tab).some((pane) => atWork(paneStatus(pane as HerdrPane)) || atWork(knownStatus(activity.status(machineId, pane as HerdrPane))));
+    const busy = visible.some((pane) => atWork(paneStatus(pane)) || atWork(knownStatus(sidebarStatus(machineId, pane))));
     if (tabs.length > 1 && !busy) {
-      void close(tab).catch((reason: unknown) => setError(t("Close failed: {reason}", { reason: said(reason) })));
+      close(tab);
       return;
     }
     setConfirm({
       tab,
-      title: t("Close tab {name}?", { name: nameOf(tab) }),
+      title: t("Close tab {name}?", { name: nameOf(tab, visible) }),
       body: tabs.length > 1
         ? t("Closes {name}. An agent in it is still at work, and stops with the tab.", { name: what })
         : t("Closes {name}. It is the last tab of {workspace}: the workspace closes with it, and the agents and shells in it stop.", { name: what, workspace: workspace.label }),
@@ -670,25 +726,67 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
 
   const panePanel = paneTabPanelLabel(snapshot, selectedPane, t) !== null ? panelId : undefined;
   const row = (
-      <div ref={strip} className="tab-strip" role="tablist"
+      <div
+        ref={strip}
+        className={cn(
+          "tab-strip flex [contain:style] overflow-x-auto overflow-y-hidden [scrollbar-width:none]",
+          phoneRow
+            ? "items-center gap-0 flex-auto min-w-0 h-[var(--touch-target)] min-h-0 p-0 border-b-0 bg-transparent touch-pan-x overscroll-x-contain [scroll-padding-inline:var(--space-3)] [mask-image:linear-gradient(to_right,var(--bg)_calc(100%-var(--space-5)),transparent)]"
+            : browserTabs
+              ? "items-center gap-[var(--space-px-3)] flex-auto min-w-0 h-full min-h-[var(--control-h)] p-0 border-b-0 [--strip-bg:var(--strip-tint)] bg-[var(--strip-bg)]"
+              : cn(
+                  "items-stretch gap-[var(--space-1)] min-h-[var(--control-h)] px-[var(--space-3)] [--strip-bg:var(--tab-strip-bg)] [@media(min-width:769px)]:[--strip-bg:var(--term-bg)] [@media(min-width:769px)]:[.pane-column.is-chat_&,.pane-slot.is-chat_&]:[--strip-bg:var(--bg)] bg-[var(--strip-bg)] [:root[data-fold-cover][data-fold-rail]_.pane-column_&]:pl-[calc(var(--touch-target-header)+var(--space-2))]",
+                  end !== undefined ? "flex-[0_1_auto] min-w-0 border-b-0" : "flex-none border-b [border-bottom-width:var(--hairline)] border-border",
+                ),
+        )}
+        role="tablist"
         onPointerDownCapture={(event) => { if (event.currentTarget.contains(event.target as Node)) typingAtPress.current = typingInPane(); }} aria-label={t("Tabs of {workspace}", { workspace: workspace.label })} aria-busy={reorder.moving} onKeyDown={onKeyDown} onScroll={onScroll}
         onFocus={(event) => { if (event.target.getAttribute("role") === "tab") focusedTab.current = event.target; }}
         onBlur={(event) => { if (event.relatedTarget !== null) focusedTab.current = null; }}>
-        {tabs.map((tab, index) => {
-          if (inRow !== null && !inRow.has(index)) return null;
+        {tabs.map((tab, index) => inRow !== null && !inRow.has(index) ? null : <RosterPanes key={tab.tab_id} machineId={machineId} panes={panesOf(tab)}>{(own) => {
           const active = tab.tab_id === selectedPane.tab_id;
-          const own = panesOf(tab);
-          const status = statusOf(tab);
-          const agent = chipAgentOf(tab);
+          const status = statusOf(own);
+          // A split tab showing one pane takes that pane's name and mark. The sheet keeps the tab's own.
+          const open = soloPanes && active && own.length > 1 ? own.find((pane) => pane.pane_id === selectedPane.pane_id) ?? selectedPane : undefined;
+          const marked = open ?? agentPaneOf(tab, own);
+          const agent = marked?.agent;
+          const agentName = agent ? marked?.display_agent?.trim() || agent : null;
           const pickerOpen = picker?.tab.tab_id === tab.tab_id;
-          const name = nameOf(tab);
-          const shownName = chipName(tab);
+          const name = nameOf(tab, own);
+          const shownName = chipName(tab, name, open);
           const tabStatusId = `${stripId}-desc-${tab.tab_id}`;
-          const tabDescription = [agentNameOf(tab) ?? (browserTabs || phoneRow ? t("Shell") : null), status !== "unknown" ? t(STATUS_WORD[status]) : null].filter(Boolean).join(" · ");
+          const tabDescription = [agentName ?? (browserTabs || phoneRow ? t("Shell") : null), status !== "unknown" ? t(STATUS_WORD[status]) : null].filter(Boolean).join(" · ");
           const paneTitle = own.length === 1 && own[0] ? displayPaneTitle(own[0]) : t("{n} panes", { n: own.length });
           const tabTitle = paneTitle.includes(shownName) ? paneTitle : `${shownName} — ${paneTitle}`;
+          const dropBefore = reorder.drag?.boundary === index;
+          const dropAfter = reorder.drag?.boundary === index + 1 && !drawnNext(index);
           return (
-            <div className={`tab-strip-item${active ? " is-active" : ""}${own.length > 1 ? " has-panes" : ""}${editing?.tabId === tab.tab_id ? " is-editing" : ""}${reorder.drag?.tabId === tab.tab_id ? " is-dragging" : ""}${reorder.drag?.boundary === index ? " is-drop-before" : ""}${reorder.drag?.boundary === index + 1 && !drawnNext(index) ? " is-drop-after" : ""}`} key={tab.tab_id} data-tab-index={index}>
+            <div
+              className={cn(
+                "tab-strip-item relative flex",
+                own.length > 1 && "has-panes",
+                editing?.tabId === tab.tab_id && "is-editing",
+                reorder.drag?.tabId === tab.tab_id && "is-dragging opacity-55",
+                phoneRow
+                  ? cn(
+                      "items-center flex-none min-w-0 h-[var(--touch-target)] mb-0 bg-transparent border-0 rounded-sm",
+                      active
+                        ? "is-active max-w-[min(7rem,100%)] before:content-[''] before:absolute before:inset-y-[var(--space-1-5)] before:inset-x-0 before:bg-[var(--tab-open-bg)] before:border-[length:var(--hairline)] before:border-solid before:border-[var(--tab-open-border)] before:shadow-[var(--tab-open-shadow)] before:rounded-pill before:pointer-events-none"
+                        : "max-w-[6rem]",
+                    )
+                  : browserTabs
+                    ? cn(
+                        "items-center flex-[0_1_auto] min-w-[var(--tab-min-w)] max-w-[var(--tab-max-w)] h-[var(--tab-h)] mb-0 border-[length:var(--hairline)] border-solid rounded-sm [@media(pointer:coarse)]:h-[44px]",
+                        active
+                          ? "is-active bg-[var(--tab-open-bg)] border-[var(--tab-open-border)] shadow-[var(--tab-open-shadow)] [@media(pointer:coarse)]:min-w-[160px] [@media(min-width:769px)]:[.pane-slot.is-inactive_&]:bg-transparent [@media(min-width:769px)]:[.pane-slot.is-inactive_&]:border-[var(--divider)] [@media(min-width:769px)]:[.pane-slot.is-inactive_&]:shadow-none"
+                          : "border-transparent hover:bg-[var(--tab-hover-bg)]",
+                      )
+                    : cn("items-stretch flex-none", active && "is-active bg-[var(--tab-open-bg)]"),
+                dropBefore && (phoneRow && active ? "is-drop-before" : DROP_BEFORE_CLS),
+                dropAfter && DROP_AFTER_CLS,
+              )}
+              data-tab-index={index}
+            >
               {editing?.tabId === tab.tab_id ? (
                 <input
                   className="input tab-strip-rename"
@@ -717,7 +815,27 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
                 <button
                   type="button"
                   role="tab"
-                  className="tab-strip-tab"
+                  className={cn(
+                    "tab-strip-tab inline-flex items-center bg-transparent border-0 text-sm whitespace-nowrap cursor-pointer hover:text-text-strong focus-visible:text-text-strong focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-inset-offset)] [@media(pointer:coarse),(max-width:768px)]:min-w-[var(--touch-target)] [@media(pointer:coarse),(max-width:768px)]:min-h-[var(--touch-target)]",
+                    phoneRow
+                      ? cn(
+                          "relative flex-auto gap-[var(--space-1)] min-w-0 h-full py-0 px-[var(--space-2)] overflow-hidden select-none [-webkit-touch-callout:none] [&_.tab-strip-agent]:order-0 [&_.tab-strip-label]:order-1 [&_.tab-strip-label]:min-w-0 [&_.tab-strip-label]:overflow-hidden [&_.tab-strip-label]:text-ellipsis",
+                          active ? "text-text-strong font-semibold" : "text-text-dim font-normal",
+                        )
+                      : browserTabs
+                        ? cn(
+                            "flex-auto gap-[var(--space-1)] min-w-0 h-full py-0 pl-[var(--space-1-5)] overflow-hidden [&_.tab-strip-agent]:order-0 [&_.tab-strip-label]:order-1 [&_.tab-strip-label]:min-w-0 [&_.tab-strip-label]:overflow-hidden [&_.tab-strip-label]:text-ellipsis",
+                            active && menuButton ? "pr-[var(--space-1)]" : "pr-[var(--space-half)]",
+                            active
+                              ? "text-text-strong font-semibold [@media(min-width:769px)]:[.pane-slot.is-inactive_&]:text-text"
+                              : "text-text-dim font-normal",
+                          )
+                        : cn(
+                            "gap-[var(--space-2)] py-0 px-[var(--space-3)] [.pane-slot_&]:gap-[var(--space-1)] [.pane-slot_&]:px-[var(--space-2)] [@media(max-width:768px)]:[.pane-slot_&_.tab-strip-label]:max-w-[min(var(--tab-max-w),40vw)] [@media(max-width:768px)]:[.pane-slot_&_.tab-strip-label]:overflow-hidden [@media(max-width:768px)]:[.pane-slot_&_.tab-strip-label]:text-ellipsis",
+                            active ? "text-text-strong font-semibold" : "text-text-dim font-medium",
+                            active && menuButton && "pr-[var(--space-1)] [.pane-slot_&]:pr-[var(--space-1)]",
+                          ),
+                  )}
                   data-tab-id={tab.tab_id}
                   aria-selected={active}
                   aria-haspopup={popup}
@@ -726,6 +844,18 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
                   aria-describedby={tabDescription ? tabStatusId : undefined}
                   tabIndex={active ? 0 : -1}
                   title={tabTitle}
+                  onPointerEnter={() => {
+                    if (active) return;
+                    const pane = paneFor(tab, own);
+                    if (pane?.agent != null) scheduleHoverPrefetch(`tab:${machineId}:${pane.pane_id}`, () => warmPaneSwitch(pressPane, machineId, pane.pane_id));
+                  }}
+                  onPointerLeave={() => cancelHoverPrefetch()}
+                  onFocus={() => {
+                    if (active) return;
+                    const pane = paneFor(tab, own);
+                    if (pane?.agent != null) scheduleHoverPrefetch(`tab:${machineId}:${pane.pane_id}`, () => warmPaneSwitch(pressPane, machineId, pane.pane_id));
+                  }}
+                  onBlur={() => cancelHoverPrefetch()}
                   onPointerDown={(event) => {
                     cancelLongPress();
                     if (phoneRow && event.pointerType !== "mouse") {
@@ -735,8 +865,8 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
                       pressed.timer = window.setTimeout(() => openLongPress(pressed, anchor, tab, active), LONG_PRESS_MS);
                     }
                     reorder.onPointerDown(event, tab.tab_id);
-                    const pane = event.button === 0 && !event.ctrlKey && !active ? paneFor(tab) : undefined;
-                    if (pane?.agent != null) pressPane?.(machineId, pane.pane_id);
+                    const pane = event.button === 0 && !event.ctrlKey && !active ? paneFor(tab, own) : undefined;
+                    if (pane?.agent != null) immediatePanePrefetch(pressPane, machineId, pane.pane_id);
                   }}
                   onPointerMove={(event) => {
                     const pressed = longPress.current;
@@ -781,44 +911,93 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
                 >
                   {busyStatus(status) && statusMark(status)}
                   {agent ? <span className="tab-strip-agent" aria-hidden="true"><AgentMark agent={agent} size={14} /></span>
-                    : (browserTabs || phoneRow) && <span className="tab-strip-agent is-shell" aria-hidden="true"><Terminal /></span>}
+                    : (browserTabs || phoneRow) && <span className="tab-strip-agent is-shell [&_svg]:w-[var(--icon-size-sm)] [&_svg]:h-[var(--icon-size-sm)] [&_svg]:text-text-dim" aria-hidden="true"><Terminal /></span>}
                   <span className="tab-strip-label">{shownName}</span>
                   {(phoneRow || soloPanes) && active && own.length > 1 && (() => {
                     const index = own.findIndex((pane) => pane.pane_id === selectedPane.pane_id) + 1;
-                    return <span className="tab-strip-position"><span aria-hidden="true">{index}/{own.length}</span><span className="visually-hidden">{", "}{t("Pane {index} of {count}", { index, count: own.length })}</span></span>;
+                    return <span className={cn("tab-strip-position flex-none text-text-dim text-xs font-normal tabular-nums", phoneRow && "order-3")}><span aria-hidden="true">{index}/{own.length}</span><span className="visually-hidden">{", "}{t("Pane {index} of {count}", { index, count: own.length })}</span></span>;
                   })()}
                 </button>
               )}
               {/* beside the tab, not in it: inside, its words would join the tab's name ("Tab 1Shell") */}
               {tabDescription && <span id={tabStatusId} className="visually-hidden">{tabDescription}</span>}
-              {menuButton && active && !phoneRow && editing?.tabId !== tab.tab_id && <button type="button" className="tab-strip-menu" aria-label={t("Actions for {tab}", { tab: name })} title={t("Actions for {tab}", { tab: name })} aria-haspopup={popup} aria-expanded={pickerOpen} onClick={(event) => openPicker(event, tab)}>
-                <Ellipsis aria-hidden="true" />
-              </button>}
-              {browserTabs && closable && editing?.tabId !== tab.tab_id && !tabLocked(tab) && <button type="button" className="tab-strip-close" tabIndex={-1} aria-label={t("Close {tab}", { tab: name })} title={t("Close {tab}", { tab: name })} onClick={() => requestClose(tab)}>
-                <X aria-hidden="true" />
-              </button>}
+              {menuButton && active && !phoneRow && editing?.tabId !== tab.tab_id && (
+                <button
+                  type="button"
+                  className={cn(
+                    "tab-strip-menu items-center justify-center self-center flex-none p-0 bg-transparent border-0 rounded-sm text-text-dim cursor-pointer [&_svg]:w-[var(--icon-size-md)] [&_svg]:h-[var(--icon-size-md)] hover:enabled:bg-hover hover:enabled:text-text-strong focus-visible:bg-hover focus-visible:text-text-strong focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-inset-offset)]",
+                    browserTabs ? "w-[var(--pointer-target)] h-[var(--pointer-target)] mx-[calc(-1*var(--hairline))]" : "w-[var(--bar-control-h)] h-[var(--bar-control-h)]",
+                    TOUCH_TARGET_CLS,
+                  )}
+                  aria-label={t("Actions for {tab}", { tab: name })}
+                  title={t("Actions for {tab}", { tab: name })}
+                  aria-haspopup={popup}
+                  aria-expanded={pickerOpen}
+                  onPointerEnter={() => { if (closable) prefetchAgentKinds(machineId, fetchAgentKinds); }}
+                  onFocus={() => { if (closable) prefetchAgentKinds(machineId, fetchAgentKinds); }}
+                  onClick={(event) => openPicker(event, tab)}
+                >
+                  <Ellipsis aria-hidden="true" />
+                </button>
+              )}
+              {browserTabs && closable && editing?.tabId !== tab.tab_id && !tabLocked(tab) && (
+                <button
+                  type="button"
+                  className={cn(
+                    "tab-strip-close",
+                    active
+                      ? "inline-flex items-center justify-center flex-none w-[var(--pointer-target)] h-[var(--pointer-target)] -my-[var(--space-px-3)] -ml-[var(--space-px-3)] mr-[var(--hairline)] p-0 bg-transparent border-0 rounded-sm text-text-dim cursor-pointer [&_svg]:w-[var(--icon-size-xs)] [&_svg]:h-[var(--icon-size-xs)] hover-fine:hover:bg-hover hover-fine:hover:text-text-strong active:bg-hover active:text-text-strong"
+                      : "hidden",
+                    active && TOUCH_TARGET_CLS,
+                  )}
+                  tabIndex={-1}
+                  aria-label={t("Close {tab}", { tab: name })}
+                  title={t("Close {tab}", { tab: name })}
+                  onClick={() => requestClose(tab)}
+                >
+                  <X aria-hidden="true" />
+                </button>
+              )}
             </div>
           );
-        })}
-        {!phoneRow && <button type="button" className="tab-strip-add" disabled={!closable} aria-label={t("New terminal")} title={!closable ? `${t("New terminal")} · ${t("View only")}` : t("New terminal")} onClick={newTerminal}>
-          <Plus aria-hidden="true" />
-        </button>}
-        {leftOut.length > 0 && <button type="button" className="tab-strip-more" aria-label={t("{n} more tabs", { n: leftOut.length })} title={t("{n} more tabs", { n: leftOut.length })}
+        }}</RosterPanes>)}
+        {!phoneRow && (
+          <button
+            type="button"
+            className={cn(
+              "tab-strip-add sticky right-0 inline-flex items-center justify-center self-center flex-none p-0 border-0 rounded-sm bg-[var(--strip-bg)] text-text-dim cursor-pointer [&_svg]:w-[var(--icon-size-md)] [&_svg]:h-[var(--icon-size-md)] hover:enabled:[background:linear-gradient(var(--tab-hover-bg),var(--tab-hover-bg))_var(--strip-bg)] hover:enabled:text-text-strong focus-visible:[background:linear-gradient(var(--tab-hover-bg),var(--tab-hover-bg))_var(--strip-bg)] focus-visible:text-text-strong focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-inset-offset)] disabled:opacity-55 disabled:cursor-default",
+              browserTabs
+                ? "w-[calc(var(--control-h)-var(--space-2))] h-[calc(var(--control-h)-var(--space-2))] ml-[var(--space-1)] shadow-none"
+                : "w-[var(--bar-control-h)] h-[var(--bar-control-h)] shadow-[var(--space-3)_0_0_var(--strip-bg)]",
+              TOUCH_TARGET_CLS,
+            )}
+            disabled={!closable}
+            aria-label={t("New terminal")}
+            title={!closable ? `${t("New terminal")} · ${t("View only")}` : t("New terminal")}
+            onPointerEnter={() => { if (closable) prefetchAgentKinds(machineId, fetchAgentKinds); }}
+            onFocus={() => { if (closable) prefetchAgentKinds(machineId, fetchAgentKinds); }}
+            onClick={newTerminal}
+          >
+            <Plus aria-hidden="true" />
+          </button>
+        )}
+        {leftOut.length > 0 && <button type="button" className="tab-strip-more inline-flex items-center justify-center gap-[var(--space-half)] self-center flex-none w-[var(--tab-more-w)] h-[var(--bar-control-h)] ml-[var(--space-1)] p-0 bg-transparent border-0 rounded-pill text-text-dim text-xs [font-variant-numeric:var(--font-numeric)] cursor-pointer [&_svg]:w-[14px] [&_svg]:h-[14px] hover-fine:hover:bg-hover hover-fine:hover:text-text-strong focus-visible:bg-hover focus-visible:text-text-strong active:bg-hover active:text-text-strong aria-expanded:bg-hover aria-expanded:text-text-strong focus-visible:[outline:var(--ring)] focus-visible:outline-offset-[var(--ring-inset-offset)]" aria-label={t("{n} more tabs", { n: leftOut.length })} title={t("{n} more tabs", { n: leftOut.length })}
           aria-haspopup={popup} aria-expanded={moreAnchor !== null} onClick={(event) => setMoreAnchor(moreAnchor ? null : event.currentTarget)}>
           <ChevronDown aria-hidden="true" />{leftOut.length}
         </button>}
-        {error && popup !== "dialog" && <span className="tab-strip-error" role="alert">{error}</span>}
+        {error && popup !== "dialog" && <span className="tab-strip-error self-center flex-none ml-[var(--space-2)] text-status-blocked text-meta whitespace-nowrap" role="alert">{error}</span>}
       </div>
   );
   const openTab = tabs.find((tab) => tab.tab_id === selectedPane.tab_id);
   // a menu left open draws the tab as it is now: a rename from elsewhere is not sent back over
   const pickedTab = picker ? tabs.find((tab) => tab.tab_id === picker.tab.tab_id) ?? picker.tab : null;
   const tabItem = (tab: HerdrTab): RowMenuItem => {
-    const status = statusOf(tab);
-    const agent = agentOf(tab);
+    const own = panesOf(tab);
+    const status = statusOf(own);
+    const agent = agentPaneOf(tab, own)?.agent;
     return {
-      id: `tab:${tab.tab_id}`, label: nameOf(tab), icon: Terminal,
-      glyph: <span className="tab-sheet-marks" aria-hidden="true">{statusMark(status)}{agent ? <AgentMark agent={agent} size={18} /> : <Terminal aria-hidden="true" />}</span>,
+      id: `tab:${tab.tab_id}`, label: nameOf(tab, own), icon: Terminal,
+      glyph: <span className="tab-sheet-marks inline-grid [grid-template-columns:calc(var(--dot-size)+3px)_18px] items-center justify-items-center gap-[var(--space-2)] flex-none" aria-hidden="true">{statusMark(status, true)}{agent ? <AgentMark agent={agent} size={18} /> : <Terminal aria-hidden="true" />}</span>,
       ...(busyStatus(status) ? { hint: t(STATUS_WORD[status]) } : {}),
       current: tab.tab_id === selectedPane.tab_id,
       run: () => {
@@ -839,16 +1018,39 @@ export function TabStrip({ snapshot, workspace, selectedPane, onSelectPane, pick
   ];
   return (
     <>
-      {!rowShown ? (error && <p className="pane-notice" role="alert">{error}</p>)
-        : end === undefined ? row : <div className={`tab-strip-row${browserTabs ? " browser-tabs" : ""}`}>{row}<div className="tab-strip-end">{end}</div></div>}
-      {rowShown && error && popup === "dialog" && <p className="pane-notice tab-strip-notice" role="alert">{error}</p>}
+      {!rowShown ? (error && <p className="pane-notice flex-none m-0 py-[var(--space-1)] px-[var(--space-3)] border-b [border-bottom-width:var(--hairline)] border-border text-status-blocked text-xs" role="alert">{error}</p>)
+        : end === undefined ? row : (
+          <div
+            className={cn(
+              "tab-strip-row relative flex flex-none min-w-0 bg-[var(--strip-bg)] border-b [border-bottom-width:var(--hairline)] border-border [.pane-slot.is-active_&]:border-b-border-strong",
+              browserTabs
+                ? "browser-tabs [--strip-bg:var(--tab-strip-bg)] [@media(min-width:769px)]:[--strip-tint:var(--tab-strip-bg)] [@media(min-width:769px)]:[--strip-bg:var(--strip-tint)] [@media(min-width:769px)]:items-center [@media(min-width:769px)]:min-h-[calc(var(--tab-h)+var(--space-2))] [@media(min-width:769px)]:py-[var(--space-1)] [@media(min-width:769px)]:px-[var(--space-2)] [@media(min-width:769px)]:border-[var(--divider)]"
+                : "[--strip-bg:var(--tab-strip-bg)] [@media(min-width:769px)]:[--strip-bg:var(--term-bg)] [@media(min-width:769px)]:[.pane-column.is-chat_&,.pane-slot.is-chat_&]:[--strip-bg:var(--bg)]",
+            )}
+          >
+            {row}
+            <div
+              className={cn(
+                "tab-strip-end flex items-stretch flex-[1_0_auto] text-text-dim text-meta",
+                browserTabs && "[@media(min-width:769px)]:flex-none [@media(min-width:769px)]:items-center [@media(min-width:769px)]:pl-[var(--space-1)]",
+              )}
+            >
+              {end}
+            </div>
+          </div>
+        )}
+      {rowShown && error && popup === "dialog" && (
+        <p className="pane-notice tab-strip-notice flex-none m-0 py-[var(--space-1)] px-[var(--space-3)] border-b [border-bottom-width:var(--hairline)] border-border text-status-blocked text-xs [.header-tabs_&]:fixed [.header-tabs_&]:top-[calc(var(--header-h)+env(safe-area-inset-top,0px))] [.header-tabs_&]:inset-x-0 [.header-tabs_&]:z-[var(--z-header)] [.header-tabs_&]:bg-panel" role="alert">
+          {error}
+        </p>
+      )}
       {picker && pickedTab && <RowMenu key={picker.workspaces ? "workspaces" : "tab"} anchor={picker.anchor} point={picker.point} restoreFocusTo={picker.previousFocus}
         title={picker.workspaces ? t("Move {tab} to", { tab: nameOf(pickedTab) }) : nameOf(pickedTab)}
-        header={<span className="tab-strip-menu-target">{picker.workspaces ? t("Move {tab} to", { tab: nameOf(pickedTab) }) : nameOf(pickedTab)}</span>}
+        header={<span className={TAB_MENU_TARGET_CLS}>{picker.workspaces ? t("Move {tab} to", { tab: nameOf(pickedTab) }) : nameOf(pickedTab)}</span>}
         items={picker.workspaces ? workspaceItems(pickedTab) : pickerItems(pickedTab, picker.touch, picker.typing === true)} align="start" onClose={() => setPicker(null)} />}
       {moreAnchor && leftOut.length > 0 && <RowMenu anchor={moreAnchor} restoreFocusTo={moreAnchor} title={t("More tabs")} items={leftOut.map(tabItem)} align="start" onClose={() => setMoreAnchor(null)} />}
       {sheet && onSheetClose && <RowMenu anchor={sheet} title={t("Tabs of {workspace}", { workspace: workspace.label })} items={sheetItems()} onClose={onSheetClose} />}
-      {confirm && <ConfirmDialog title={confirm.title} body={confirm.body} confirmLabel={t("Close tab")} onConfirm={async () => { await close(confirm.tab); setConfirm(null); }} onClose={() => setConfirm(null)} />}
+      {confirm && <ConfirmDialog title={confirm.title} body={confirm.body} confirmLabel={t("Close tab")} onConfirm={() => { const target = confirm.tab; setConfirm(null); close(target); }} onClose={() => setConfirm(null)} />}
     </>
   );
 }

@@ -12,7 +12,7 @@ import type { RelayOffer } from "../../../../../packages/mux/relay-offer.ts";
 import { exportPublicKey, generateKeyPair, openDaemonSecureChannel } from "../../../../../packages/mux/relay-e2ee.ts";
 import type { SecureChannel, Transport } from "../../../../../packages/mux/relay-e2ee.ts";
 import { decodeFrame, encodeFrame, FrameType, LIMITS_V1, MuxProtocolError } from "../../../../../packages/mux/relay-mux.ts";
-import { KEEPALIVE_PING, KEEPALIVE_PONG } from "../../../../relay/core.ts";
+import { KEEPALIVE_PING, KEEPALIVE_PONG } from "../../../../relay/room-wire.ts";
 import type { MuxFrame } from "../../../../../packages/mux/relay-mux.ts";
 import { MuxEngine } from "../../../../../packages/mux/relay-mux-engine.ts";
 import type { RelayChannelOptions } from "../../../../../packages/mux/relay-channel.ts";
@@ -27,7 +27,7 @@ import { RELAY_NEW_SESSIONS_CLOSE, RELAY_NEW_SESSIONS_REFUSED, RELAY_PENDING_FUL
 import type { RelaySocket } from "./channel.ts";
 import { failureOf, pairsAgainWithoutKey } from "./shellState.ts";
 import { base64url, getDevice } from "./device.ts";
-import { MemoryDeviceStore } from "./device.test.ts";
+import { MemoryDeviceStore } from "./device.fixture.ts";
 import { GLOBAL_RELAY } from "../../../../../packages/protocol/relay-regions.ts";
 import { PING, relayStubs } from "./relayRace.fixture.ts";
 

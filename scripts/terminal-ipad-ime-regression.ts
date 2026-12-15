@@ -32,7 +32,8 @@ export async function checkIpadIme(browser: Browser, origin: string, pane: strin
   for (const platform of ["MacIntel", "iPad", "iPhone", "iPhone app"]) {
     await withBrowserPage(browser, {
       viewport: { width: 1100, height: 700 },
-      contextOptions: { userAgent: USER_AGENTS[platform] },
+      // Playwright reads an undefined userAgent as its default; BrowserContextOptions does not say so under exactOptionalPropertyTypes
+      contextOptions: { userAgent: USER_AGENTS[platform] as string },
       settings: { language: "en", terminalInputMode: "direct" },
       storage: { [`ovis:view:${pane}`]: "terminal" },
       beforeGoto: async (page) => {
@@ -241,6 +242,18 @@ export async function checkIpadIme(browser: Browser, origin: string, pane: strin
       await fresh("ㅁ"); await replace("ㅏ", "마"); await replace("ㅇ", "망"); await replace("ㅏ", "마아");
       await input.press("Space");
       await check("마아 ", "a two-syllable replacement commits both");
+
+      if (platform.startsWith("iPhone")) {
+        await reset();
+        await fresh("ㅇ"); await replace("ㅣ", "이"); await replace("ㅂ", "입");
+        await fresh("ㄴ"); await replace("ㄴ", "ㄹ");
+        await fresh("ㆍ"); await replace("ㆍ", "ᆢ");
+        assert.equal(await page.locator(".pane-frame.is-current .composition-view.active").textContent(), "ㄹᆢ", "modeled Cheonjiin strokes stay with the consonant");
+        await key("ㅣ", [["delete"], ["delete"], ["insert", "려"]]);
+        await replace("ㄱ", "력");
+        await input.press("Space");
+        await check("입력 ", "modeled Cheonjiin cycling and vowel strokes commit once");
+      }
 
       for (const [press, expected] of [["Enter", "\r"], ["Control+c", "\x03"], ["Tab", "\t"]]) {
         await reset(); await fresh("ㅎ"); await replace("ㅏ", "하"); await replace("ㄴ", "한");
