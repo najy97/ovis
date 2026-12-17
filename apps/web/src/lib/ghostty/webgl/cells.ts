@@ -8,18 +8,15 @@ export function shownCells(x: number, cells: number, cols: number): number {
 
 /**
  * Where a wide glyph's ink goes, in device pixels from its cell's left edge: laid out as the DOM rows lay it out
- * (glyphBox's fit), its fractional advance `natural` widened by `fit` and centred in its two cells (`full` wide), then
- * clipped to the part of them the grid shows (`shown`, less on the last column). `source` and `sourceLeft` are the part
- * of the glyph's atlas slot that box shows, at the glyph's own size.
+ * (glyphBox's fit), its fractional advance at its fitted size (`drawn`) centred in its two cells (`full` wide), then
+ * clipped to the part of them the grid shows (`shown`, less on the last column). The atlas slot (`slot` wide) holds the
+ * glyph at that size, so the box starts on a whole pixel and `sourceLeft` is the whole pixel of the slot it starts at:
+ * the box reads `width` texels of the slot, one for each pixel, and none is stretched.
  */
-export function wideGlyph(natural: number, fit: { readonly scale: number; readonly stretch: number }, full: number, shown: number): { left: number; width: number; sourceLeft: number; source: number } {
-  const widen = fit.scale * fit.stretch;
-  const drawn = natural * widen;
-  const start = (full - drawn) / 2;
-  const from = Math.max(0, start), to = Math.min(shown, start + drawn);
-  const left = Math.round(from), width = Math.max(0, Math.round(to) - left);
-  // the source is the clipped box mapped back at the glyph's own size, kept fractional: no edge texel is dropped
-  return { left, width, sourceLeft: (from - start) / widen, source: (to - from) / widen };
+export function wideGlyph(drawn: number, slot: number, full: number, shown: number): { left: number; width: number; sourceLeft: number } {
+  const start = Math.round((full - drawn) / 2);
+  const left = Math.max(0, start), right = Math.min(shown, start + slot);
+  return { left, width: Math.max(0, right - left), sourceLeft: left - start };
 }
 
 type Span = readonly [number, number] | null;

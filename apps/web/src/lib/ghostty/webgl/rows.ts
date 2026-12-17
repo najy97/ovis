@@ -305,34 +305,31 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
         if (isKittyPlaceholder(cell.text)) continue;
         const [r, g, b, a] = original && keepsGlyphColor(cell.text) ? original : foreground;
         if (cell.text.trim() !== "") {
-          const glyph = atlas.glyph(cell.text, bold, italic, cells);
-          // the slot is the font's own box, drawn on the row's baseline and clipped to its cells as the DOM rows clip it:
-          // ink past the cell's rounded edge would cross into the next
+          // a glyph is fitted to its cells as the DOM rows fit it (glyphBox): a Powerline separator is narrowed to its
+          // cell, an icon drawn smaller on the baseline, and a wide glyph centred in its two cells, grown and widened
+          // where its font draws it narrower than them; anything else, or a wide glyph wider than its cells, is clipped.
+          // The atlas draws the glyph at that fit, so the row reads its slot texel for pixel
+          const fitted = cell.wide || mayBePrivateUse(cell.text);
+          const natural = fitted ? atlas.natural(cell.text, bold, italic) : 0;
+          const fit = fitted ? glyphBox(cell, natural / dpr, style.fontSize, grid.cellW) : null;
+          let scaleX = 1, scaleY = 1;
+          if (fit?.kind === "powerline") scaleX = (x1 - x0) / natural;
+          else if (fit?.kind === "icon") scaleX = scaleY = fit.fontSize / style.fontSize;
+          else if (fit?.kind === "wide") { scaleY = fit.scale; scaleX = fit.scale * fit.stretch; }
+          const glyph = atlas.glyph(cell.text, bold, italic, cells, scaleX, scaleY);
+          // the slot is the glyph's box at its fit, drawn on the row's baseline and clipped to its cells as the DOM rows
+          // clip it: ink past the cell's rounded edge would cross into the next
           if (glyph) {
-            // a glyph is fitted to its cells as the DOM rows fit it (glyphBox): a Powerline separator is narrowed to its
-            // cell, an icon drawn smaller on the baseline, and a wide glyph centred in its two cells, grown and widened
-            // where its font draws it narrower than them; anything else, or a wide glyph wider than its cells, is clipped
-            const fit = cell.wide || mayBePrivateUse(cell.text) ? glyphBox(cell, glyph.natural / dpr, style.fontSize, grid.cellW) : null;
-            // the glyph's own advance, never past its slot (the packer's gutter is not cleared when it starts over)
-            const inked = Math.min(glyph.w, Math.ceil(glyph.natural));
-            let at = x0, width = Math.min(glyph.w, x1 - x0), source = width, sourceLeft = 0, scale = 1;
-            if (fit?.kind === "powerline") {
-              width = x1 - x0;
-              source = inked;
-            } else if (fit?.kind === "icon") {
-              scale = fit.fontSize / style.fontSize;
-              width = Math.min(Math.round(glyph.w * scale), x1 - x0);
-              source = Math.min(inked, Math.round(width / scale));
-            } else if (fit?.kind === "wide") {
-              const box = wideGlyph(glyph.natural, fit, left(x) - x0, x1 - x0);
-              scale = fit.scale;
+            // never past its slot (the packer's gutter is not cleared when it starts over)
+            let at = x0, width = Math.min(glyph.w, x1 - x0), sourceLeft = 0;
+            if (fit?.kind === "wide") {
+              const box = wideGlyph(natural * scaleX, glyph.w, left(x) - x0, x1 - x0);
               at = x0 + box.left;
               width = box.width;
               sourceLeft = box.sourceLeft;
-              source = Math.min(box.source, glyph.w - box.sourceLeft);
             }
-            glyphs.push4(at, baseline - Math.round(atlas.baselinePx * scale), width, Math.round(glyph.h * scale));
-            glyphs.push4(glyph.x + sourceLeft, glyph.y, source, glyph.h);
+            glyphs.push4(at, baseline - glyph.baseline, width, glyph.h);
+            glyphs.push4(glyph.x + sourceLeft, glyph.y, width, glyph.h);
             glyphs.push4(r, g, b, a);
             glyphs.push1(glyph.coloured ? 1 : 0);
           }
