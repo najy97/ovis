@@ -1,3 +1,4 @@
+import { isMacPlatform } from "../../shortcutBindings.ts";
 import { ShelfPacker, type Slot } from "./packer.ts";
 
 export const ATLAS_SIZE = 2048;
@@ -20,6 +21,9 @@ const COLOUR_GLYPH = /\p{Emoji_Presentation}|\ufe0f|\p{Regional_Indicator}|\u20e
  * letter's ink leaning out of its advance), whose slot is as wide as its ink.
  */
 export interface GlyphSlot extends Slot { readonly baseline: number; readonly inkLeft: number; readonly coloured: boolean }
+
+/** where the page's antialiased font smoothing applies, and the atlas's canvas has to be told of it (setFont) */
+const MAC = isMacPlatform();
 
 /** a fit's scale as a slot is kept and drawn by: near scales (a pane's rounding) share one slot */
 const SCALE_STEP = 1024;
@@ -67,7 +71,6 @@ export class GlyphAtlas {
     this.advance = metrics.width;
     this.ascent = Math.ceil(metrics.fontBoundingBoxAscent);
     this.lineBox = Math.ceil(metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent);
-    for (const naturals of this.naturalByStyle) naturals.clear();
     this.clear();
   }
 
@@ -87,6 +90,8 @@ export class GlyphAtlas {
   clear(): void {
     this.packer.clear();
     for (const slots of this.slotsByStyle) slots.clear();
+    // measured again with the glyphs: a late face changes an advance, and a long session's every grapheme is not kept
+    for (const naturals of this.naturalByStyle) naturals.clear();
     this.epoch++;
   }
 
@@ -143,8 +148,9 @@ export class GlyphAtlas {
       inkLeft = Math.max(0, Math.ceil(ink.actualBoundingBoxLeft * sx));
       inkRight = ink.actualBoundingBoxRight;
     }
-    // the glyph is kept whole, wider than its cells where it is (a Nerd icon is 1em): the rows narrow it as DOM does
-    const w = inkLeft + Math.max(1, Math.ceil(Math.max(this.advance * cells, natural, inkRight) * sx)), h = Math.max(1, Math.ceil(this.lineBox * sy));
+    // the glyph is kept whole, wider than its cells where it is (a Nerd icon is 1em): the rows narrow it as DOM does.
+    // The cells' own width is not scaled: a glyph grown to fill them needs no more room than they have
+    const w = inkLeft + Math.max(1, Math.ceil(Math.max(this.advance * cells, natural * sx, inkRight * sx))), h = Math.max(1, Math.ceil(this.lineBox * sy));
     // the baseline on a whole pixel of the slot, as the row puts it on a whole pixel of the canvas
     const baseline = Math.round(this.ascent * sy);
     const placed = this.packer.place(w, h);
@@ -177,14 +183,15 @@ export class GlyphAtlas {
   }
 
   /**
-   * the canvas's font, drawn as the DOM rows draw it: the page's text is `-webkit-font-smoothing: antialiased` (the body
-   * rule in styles.css), which a canvas of no element cannot inherit. Chrome for macOS draws canvas text as the default
-   * smoothing does, its stems thickened by an amount that depends on the ink's colour (dark ink on a light background
-   * heaviest), unless the text is drawn with geometric precision, which draws exactly the antialiased coverage, the same
-   * for every colour (xtermjs/xterm.js#3993 is the same difference)
+   * the canvas's font, drawn as the DOM rows draw it. On macOS the page's text is `-webkit-font-smoothing: antialiased`
+   * (the body rule in styles.css), which a canvas of no element cannot inherit: Chrome draws its text as the default
+   * smoothing does, the stems thickened by an amount that depends on the ink's colour (dark ink on a light background
+   * heaviest). Text drawn with geometric precision gets exactly the antialiased coverage there, the same for every colour
+   * (xtermjs/xterm.js#3993 is the same difference). Only on macOS: the smoothing rule does nothing elsewhere, and
+   * geometric precision would switch hinting off on Linux, where the DOM rows keep it
    */
   private setFont(css: string): void {
     this.ctx.font = css;
-    this.ctx.textRendering = "geometricPrecision";
+    if (MAC) this.ctx.textRendering = "geometricPrecision";
   }
 }

@@ -518,7 +518,10 @@ await withDemoBrowser({
       assert.ok(gl.powerline.height >= dom.powerline.height - 0.1, `${at}: the Powerline separator reaches as much of the row's height as DOM's (${JSON.stringify({ gl: gl.powerline, dom: dom.powerline })})`);
       assert.ok(Math.abs(gl.powerline.amount - dom.powerline.amount) <= 0.2, `${at}: the Powerline separator fills its cell as DOM's does (${JSON.stringify({ gl: gl.powerline, dom: dom.powerline })})`);
       assert.ok(gl.icon[0]! >= 3 && gl.icon[0]! >= dom.icon[0]! / 2 && gl.icon[0]! <= dom.icon[0]! * 2 && gl.icon[1]! <= dom.icon[1]! + 3, `${at}: a Nerd icon is fitted to its cell as DOM's is (${gl.icon.join("/")} vs ${dom.icon.join("/")})`);
-      assert.ok(dom.italic[1]! >= 3 && gl.italic[1]! >= dom.italic[1]! / 2 && gl.italic[1]! <= dom.italic[1]! * 2, `${at}: an italic d's ascender leans into the next cell as DOM's does (${gl.italic.join("/")} vs ${dom.italic.join("/")})`);
+      // the lean is a pixel or two wide at a desktop's scale, where hinting can move it: the DOM row must show it on the
+      // phone's (twice the pixels), and wherever it does, WebGL2 shows as much; where it does not, WebGL2 adds none
+      if (screen.deviceScaleFactor > 1) assert.ok(dom.italic[1]! >= 3, `${at}: DOM draws an italic d's ascender over the next cell (${dom.italic.join("/")})`);
+      assert.ok(dom.italic[1]! >= 3 ? gl.italic[1]! >= dom.italic[1]! / 2 && gl.italic[1]! <= dom.italic[1]! * 2 : gl.italic[1]! <= dom.italic[1]! + 3, `${at}: an italic d's ascender leans into the next cell as DOM's does (${gl.italic.join("/")} vs ${dom.italic.join("/")})`);
       for (const [i, expected] of [[0, 200, 0], [0, 0, 220], [255, 0, 255]].entries()) {
         assert.ok(gl.pictures[i]!.every((value, j) => Math.abs(value - expected[j]!) <= 8) && gl.pictures[i]!.every((value, j) => Math.abs(value - dom.pictures[i]![j]!) <= 8), `${at}: picture ${i} (Kitty, iTerm2, sixel) shows its colour (${gl.pictures[i]!.join(",")} vs DOM ${dom.pictures[i]!.join(",")})`);
       }
