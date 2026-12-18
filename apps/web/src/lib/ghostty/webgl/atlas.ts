@@ -16,8 +16,10 @@ const COLOUR_GLYPH = /\p{Emoji_Presentation}|\ufe0f|\p{Regional_Indicator}|\u20e
  * a glyph's place in the atlas, drawn at the size its cells show it (its own size, or scaled by the fit glyphBox gives
  * it) and at its own width where that is wider than its cells; `baseline` is the baseline's distance from the slot's top,
  * in device pixels. A row draws a slot texel for pixel: a fitted glyph is drawn at its fitted size, never stretched.
+ * `inkLeft` is how far the slot starts left of the glyph's origin: 0, but for a glyph kept with its overhang (an italic
+ * letter's ink leaning out of its advance), whose slot is as wide as its ink.
  */
-export interface GlyphSlot extends Slot { readonly baseline: number; readonly coloured: boolean }
+export interface GlyphSlot extends Slot { readonly baseline: number; readonly inkLeft: number; readonly coloured: boolean }
 
 /** a fit's scale as a slot is kept and drawn by: near scales (a pane's rounding) share one slot */
 const SCALE_STEP = 1024;
@@ -34,7 +36,8 @@ const quantize = (scale: number): number => Math.round(scale * SCALE_STEP) / SCA
 export class GlyphAtlas {
   epoch = 0;
   private readonly packer = new ShelfPacker(ATLAS_SIZE, 1);
-  private readonly slotsByStyle = Array.from({ length: 8 }, () => new Map<string, GlyphSlot>());
+  /** by bold, italic, cells and whether the slot keeps the glyph's overhang */
+  private readonly slotsByStyle = Array.from({ length: 16 }, () => new Map<string, GlyphSlot>());
   /** each glyph's own advance by bold and italic (`natural`), measured without drawing it */
   private readonly naturalByStyle = Array.from({ length: 4 }, () => new Map<string, number>());
   private readonly scratch = new OffscreenCanvas(1, 1);
@@ -112,11 +115,12 @@ export class GlyphAtlas {
 
   /**
    * the slot of `text` drawn over `cells` columns, `scaleX` and `scaleY` times its own size (a glyph fitted to its cells,
-   * glyphBox), drawing it now if it is new; null when it draws nothing. When no room is left the atlas starts over (the
-   * epoch moves) and this answers null: the caller encodes its frame again.
+   * glyphBox), drawing it now if it is new; null when it draws nothing. With `overhang` the slot is as wide as the
+   * glyph's ink, which an italic letter leans out of its advance (GlyphSlot.inkLeft). When no room is left the atlas
+   * starts over (the epoch moves) and this answers null: the caller encodes its frame again.
    */
-  glyph(text: string, bold: boolean, italic: boolean, cells: 1 | 2, scaleX = 1, scaleY = 1): GlyphSlot | null {
-    const style = (bold ? 4 : 0) | (italic ? 2 : 0) | (cells - 1);
+  glyph(text: string, bold: boolean, italic: boolean, cells: 1 | 2, scaleX = 1, scaleY = 1, overhang = false): GlyphSlot | null {
+    const style = (overhang ? 8 : 0) | (bold ? 4 : 0) | (italic ? 2 : 0) | (cells - 1);
     const slots = this.slotsByStyle[style]!;
     // a refused glyph is refused even when a slot was found for it before (browser scripts)
     if (text === this.refused) {
@@ -131,8 +135,16 @@ export class GlyphAtlas {
     if (!font || !(sx > 0) || !(sy > 0)) return null;
     const natural = this.natural(text, bold, italic);
     const ctx = this.ctx;
+    // the ink's reach each side of the glyph's origin, past its advance where the letter leans out of it
+    let inkLeft = 0, inkRight = 0;
+    if (overhang) {
+      this.setFont(this.css(font, bold, italic));
+      const ink = ctx.measureText(text);
+      inkLeft = Math.max(0, Math.ceil(ink.actualBoundingBoxLeft * sx));
+      inkRight = ink.actualBoundingBoxRight;
+    }
     // the glyph is kept whole, wider than its cells where it is (a Nerd icon is 1em): the rows narrow it as DOM does
-    const w = Math.max(1, Math.ceil(Math.max(this.advance * cells, natural) * sx)), h = Math.max(1, Math.ceil(this.lineBox * sy));
+    const w = inkLeft + Math.max(1, Math.ceil(Math.max(this.advance * cells, natural, inkRight) * sx)), h = Math.max(1, Math.ceil(this.lineBox * sy));
     // the baseline on a whole pixel of the slot, as the row puts it on a whole pixel of the canvas
     const baseline = Math.round(this.ascent * sy);
     const placed = this.packer.place(w, h);
@@ -140,7 +152,7 @@ export class GlyphAtlas {
       this.clear();
       return null;
     }
-    const slot: GlyphSlot = { ...placed, baseline, coloured: COLOUR_GLYPH.test(text) };
+    const slot: GlyphSlot = { ...placed, baseline, inkLeft, coloured: COLOUR_GLYPH.test(text) };
     this.scratch.width = w;
     this.scratch.height = h;
     ctx.clearRect(0, 0, w, h);
@@ -150,7 +162,7 @@ export class GlyphAtlas {
     ctx.fillStyle = "#ffffff";
     // drawn at its fitted size by the canvas, from the outline: a scaled bitmap would be blocky or blurred
     ctx.setTransform(sx, 0, 0, sy, 0, 0);
-    ctx.fillText(text, 0, baseline / sy);
+    ctx.fillText(text, inkLeft / sx, baseline / sy);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);

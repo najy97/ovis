@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { selectionSpans, shownCells, wideGlyph } from "./cells.ts";
+import { overhangGlyph, selectionSpans, shownCells, wideGlyph } from "./cells.ts";
 
 test("a wide glyph drawn at its fitted size is centred in its two cells on a whole pixel and reads its slot texel for pixel", () => {
   // 20.1px of fitted ink in a 21px slot, centred in 28px: from 3.95, so from pixel 4, all 21 texels of the slot read
@@ -18,6 +18,15 @@ test("a wide glyph wider than its two cells stays centred, as the DOM row centre
 test("a wide glyph on the last column is laid out over its two cells and clipped to the one shown", () => {
   expect(wideGlyph(20, 20, 28, 14)).toEqual({ left: 4, width: 10, sourceLeft: 0 });
   expect(wideGlyph(34, 34, 28, 14)).toEqual({ left: 0, width: 14, sourceLeft: 3 });
+});
+
+test("a leaning italic letter is drawn with its whole slot, past its cell into the next, and clipped to the grid alone", () => {
+  // a 16px cell at 32: the slot holds 2px of ink left of the origin and 4px past the advance
+  expect(overhangGlyph(32, 2, 22, 1280)).toEqual({ at: 30, width: 22, sourceLeft: 0 });
+  // on the first column the ink left of the grid is left out, from the texel the grid starts at
+  expect(overhangGlyph(0, 2, 22, 1280)).toEqual({ at: 0, width: 20, sourceLeft: 2 });
+  // on the last column the ink past the grid's edge is left out
+  expect(overhangGlyph(1264, 0, 20, 1280)).toEqual({ at: 1264, width: 16, sourceLeft: 0 });
 });
 
 test("a cell inside the grid shows all its columns", () => {

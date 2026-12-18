@@ -19,6 +19,17 @@ export function wideGlyph(drawn: number, slot: number, full: number, shown: numb
   return { left, width: Math.max(0, right - left), sourceLeft: left - start };
 }
 
+/**
+ * Where a glyph kept with its overhang goes, in device pixels of the row: its whole slot (`slot` wide, starting
+ * `inkLeft` left of the glyph's origin at `origin`), so an italic letter's ink leans into the next cell as the DOM rows
+ * draw it, clipped to the grid (`grid` wide) alone. `sourceLeft` is the texel of the slot the box starts at.
+ */
+export function overhangGlyph(origin: number, inkLeft: number, slot: number, grid: number): { at: number; width: number; sourceLeft: number } {
+  const start = origin - inkLeft;
+  const at = Math.max(0, start), end = Math.min(grid, start + slot);
+  return { at, width: Math.max(0, end - at), sourceLeft: at - start };
+}
+
 type Span = readonly [number, number] | null;
 
 /**

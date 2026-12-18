@@ -5,7 +5,7 @@ import type { DrawnRun, RendererFallback, RendererStyle } from "../renderer.ts";
 import { sameRuns, type Grid, type RowSelection, type TextLayer } from "../textLayer.ts";
 import { STYLE_BOLD, STYLE_ITALIC, type GhosttyColors, type GhosttyRun } from "../vt.ts";
 import type { GlyphAtlas } from "./atlas.ts";
-import { selectionSpans, shownCells, wideGlyph } from "./cells.ts";
+import { overhangGlyph, selectionSpans, shownCells, wideGlyph } from "./cells.ts";
 import { cellLines } from "./lines.ts";
 import { orderMoves, RowSlots } from "./slots.ts";
 import { PASSES, PER_CELL, type BackdropPane, type GlHost, type Pass, type PaneBuffers } from "./host.ts";
@@ -316,13 +316,18 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
           if (fit?.kind === "powerline") scaleX = (x1 - x0) / natural;
           else if (fit?.kind === "icon") scaleX = scaleY = fit.fontSize / style.fontSize;
           else if (fit?.kind === "wide") { scaleY = fit.scale; scaleX = fit.scale * fit.stretch; }
-          const glyph = atlas.glyph(cell.text, bold, italic, cells, scaleX, scaleY);
-          // the slot is the glyph's box at its fit, drawn on the row's baseline and clipped to its cells as the DOM rows
-          // clip it: ink past the cell's rounded edge would cross into the next
+          // an italic letter leans out of its advance (the ascender of a d over the next cell): the DOM rows draw a run's
+          // text whole, so its slot keeps that ink and the row draws all of it. A fitted glyph is boxed to its cells
+          const leans = italic && fit === null;
+          const glyph = atlas.glyph(cell.text, bold, italic, cells, scaleX, scaleY, leans);
+          // the slot is the glyph's box at its fit, drawn on the row's baseline and, but for a leaning letter, clipped to
+          // its cells as the DOM rows clip it: ink past the cell's rounded edge would cross into the next
           if (glyph) {
             // never past its slot (the packer's gutter is not cleared when it starts over)
             let at = x0, width = Math.min(glyph.w, x1 - x0), sourceLeft = 0;
-            if (fit?.kind === "wide") {
+            if (leans) {
+              ({ at, width, sourceLeft } = overhangGlyph(x0, glyph.inkLeft, glyph.w, left(cols)));
+            } else if (fit?.kind === "wide") {
               const box = wideGlyph(natural * scaleX, glyph.w, left(x) - x0, x1 - x0);
               at = x0 + box.left;
               width = box.width;
