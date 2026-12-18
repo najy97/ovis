@@ -30,6 +30,44 @@ export function overhangGlyph(origin: number, inkLeft: number, slot: number, gri
   return { at, width: Math.max(0, end - at), sourceLeft: at - start };
 }
 
+/**
+ * Which piece of a row paints each column's background, into `into` (-1 where none does), as the DOM rows paint them:
+ * a run is one piece, cut in two where the selection starts or ends (piece `run * 2 + 1` inside it), and each piece is a
+ * box that paints its background and then its text, in the row's order. `paints` tells whether a piece of run `run`,
+ * inside the selection or not, has a background of its own.
+ */
+export function backgroundPieces(runs: readonly { readonly x: number; readonly cells: readonly { readonly wide: boolean }[] }[], cols: number, selected: readonly [number, number] | null, paints: (run: number, inside: boolean) => boolean, into: Int32Array): void {
+  into.fill(-1, 0, cols);
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i]!;
+    let x = run.x, known: boolean | undefined, painted = false;
+    for (const cell of run.cells) {
+      if (x >= cols) break;
+      const cells = cell.wide ? 2 : 1;
+      const inside = selected !== null && x >= selected[0] && x < selected[1];
+      if (inside !== known) {
+        known = inside;
+        painted = paints(i, inside);
+      }
+      if (painted) into.fill(i * 2 + (inside ? 1 : 0), x, Math.min(cols, x + cells));
+      x += cells;
+    }
+  }
+}
+
+/**
+ * The first column from `from` up to `until` whose background a piece other than `piece` paints (backgroundPieces),
+ * or -1: a later piece's background covers the ink an earlier piece's italic letter leans into it, as the DOM rows draw
+ * the later box over the earlier one; a column of the glyph's own piece, or one no piece paints, shows the lean.
+ */
+export function coveredFrom(cover: Int32Array, piece: number, from: number, until: number): number {
+  for (let k = from; k < until; k++) {
+    const by = cover[k]!;
+    if (by >= 0 && by !== piece) return k;
+  }
+  return -1;
+}
+
 type Span = readonly [number, number] | null;
 
 /**

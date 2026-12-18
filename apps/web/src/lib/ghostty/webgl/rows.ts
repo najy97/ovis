@@ -5,7 +5,7 @@ import type { DrawnRun, RendererFallback, RendererStyle } from "../renderer.ts";
 import { sameRuns, type Grid, type RowSelection, type TextLayer } from "../textLayer.ts";
 import { STYLE_BOLD, STYLE_ITALIC, type GhosttyColors, type GhosttyRun } from "../vt.ts";
 import type { GlyphAtlas } from "./atlas.ts";
-import { overhangGlyph, selectionSpans, shownCells, wideGlyph } from "./cells.ts";
+import { backgroundPieces, coveredFrom, overhangGlyph, selectionSpans, shownCells, wideGlyph } from "./cells.ts";
 import { cellLines } from "./lines.ts";
 import { orderMoves, RowSlots } from "./slots.ts";
 import { PASSES, PER_CELL, type BackdropPane, type GlHost, type Pass, type PaneBuffers } from "./host.ts";
@@ -192,6 +192,8 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
   /** the mirror rows in their order in the page */
   let mirrorOrder: HTMLDivElement[] = [];
   const scratch: Record<Pass, RowScratch> = { under: new RowScratch(), glyphs: new RowScratch(), over: new RowScratch() };
+  /** the piece painting each column's background (cells.ts backgroundPieces), for a row with italic text in it */
+  let cover = new Int32Array(0);
   let edgeRuns: readonly GhosttyRun[] | null = null;
   let showEdge = false;
   let lastSelection: RowSelection = () => null;
@@ -276,7 +278,16 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
       const x0 = left(rect[0]), x1 = left(Math.min(rect[1], cols));
       if (x1 > x0) { under.push4(x0, 0, x1 - x0, -1); under.push4(r, g, b, a); }
     }
+    // a leaning letter's ink is covered where a later piece paints its own background (the DOM rows draw that box over
+    // it), and the row draws every background before every glyph: the columns a later background covers are found first
+    const leaning = runs !== null && runs.some((run) => (run.flags & STYLE_ITALIC) !== 0);
+    if (leaning) {
+      if (cover.length < cols) cover = new Int32Array(cols);
+      backgroundPieces(runs, cols, selected, (i, inside) => Boolean(cellPaint(runs[i]!, inside, style, colors).background), cover);
+    }
+    let runIndex = -1;
     for (const run of runs ?? []) {
+      runIndex++;
       const lines = cellLines(run.flags, (run as DrawnRun).predicted === true);
       const bold = (run.flags & STYLE_BOLD) !== 0, italic = (run.flags & STYLE_ITALIC) !== 0;
       let selectedInk: boolean | undefined;
@@ -326,7 +337,10 @@ export function createGlRows(text: HTMLElement, host: GlHost, currentStyle: () =
             // never past its slot (the packer's gutter is not cleared when it starts over)
             let at = x0, width = Math.min(glyph.w, x1 - x0), sourceLeft = 0;
             if (leans) {
-              ({ at, width, sourceLeft } = overhangGlyph(x0, glyph.inkLeft, glyph.w, left(cols)));
+              // up to the grid's edge, or the first column a later piece's background covers
+              const reach = Math.min(cols, Math.ceil((x0 - glyph.inkLeft + glyph.w) / (grid.cellW * dpr)));
+              const covered = coveredFrom(cover, runIndex * 2 + (inside ? 1 : 0), x, reach);
+              ({ at, width, sourceLeft } = overhangGlyph(x0, glyph.inkLeft, glyph.w, left(covered < 0 ? cols : covered)));
             } else if (fit?.kind === "wide") {
               const box = wideGlyph(natural * scaleX, glyph.w, left(x) - x0, x1 - x0);
               at = x0 + box.left;

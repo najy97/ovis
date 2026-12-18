@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { overhangGlyph, selectionSpans, shownCells, wideGlyph } from "./cells.ts";
+import { backgroundPieces, coveredFrom, overhangGlyph, selectionSpans, shownCells, wideGlyph } from "./cells.ts";
 
 test("a wide glyph drawn at its fitted size is centred in its two cells on a whole pixel and reads its slot texel for pixel", () => {
   // 20.1px of fitted ink in a 21px slot, centred in 28px: from 3.95, so from pixel 4, all 21 texels of the slot read
@@ -27,6 +27,32 @@ test("a leaning italic letter is drawn with its whole slot, past its cell into t
   expect(overhangGlyph(0, 2, 22, 1280)).toEqual({ at: 0, width: 20, sourceLeft: 2 });
   // on the last column the ink past the grid's edge is left out
   expect(overhangGlyph(1264, 0, 20, 1280)).toEqual({ at: 1264, width: 16, sourceLeft: 0 });
+});
+
+test("a later piece's own background covers an italic letter's lean, its own piece's and an unpainted column do not", () => {
+  const cell = { wide: false };
+  // run 0: an italic d at column 0, no background; run 1: a red space at column 1; run 2: a wide cell at 3, no background
+  const runs = [{ x: 0, cells: [cell] }, { x: 1, cells: [cell, cell] }, { x: 3, cells: [{ wide: true }] }];
+  const cover = new Int32Array(6);
+  backgroundPieces(runs, 6, null, (run) => run === 1, cover);
+  expect([...cover]).toEqual([-1, 2, 2, -1, -1, -1]);
+  // the d (piece 0) leans into column 1, which run 1 paints: cut there
+  expect(coveredFrom(cover, 0, 1, 2)).toBe(1);
+  // an italic letter of run 1 at column 1 leans into its own run's column 2: drawn
+  expect(coveredFrom(cover, 2, 2, 3)).toBe(-1);
+  // a lean into a column no piece paints: drawn
+  expect(coveredFrom(cover, 4, 3, 5)).toBe(-1);
+});
+
+test("the selection cuts a run in two pieces, and a selected piece paints no background where its paint leaves it out", () => {
+  const cell = { wide: false };
+  const cover = new Int32Array(4);
+  backgroundPieces([{ x: 0, cells: [cell, cell, cell, cell] }], 4, [2, 4], (_run, inside) => !inside, cover);
+  expect([...cover]).toEqual([0, 0, -1, -1]);
+  backgroundPieces([{ x: 0, cells: [cell, cell, cell, cell] }], 4, [2, 4], () => true, cover);
+  // the selected piece is a box of its own, after the first: it covers the first piece's lean
+  expect([...cover]).toEqual([0, 0, 1, 1]);
+  expect(coveredFrom(cover, 0, 1, 3)).toBe(2);
 });
 
 test("a cell inside the grid shows all its columns", () => {
