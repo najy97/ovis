@@ -59,7 +59,7 @@ export class GlyphAtlas {
     if (key === this.fontKey) return;
     this.fontKey = key;
     this.font = font;
-    this.ctx.font = `${font.size}px ${font.family}`;
+    this.setFont(`${font.size}px ${font.family}`);
     const metrics = this.ctx.measureText("W");
     this.advance = metrics.width;
     this.ascent = Math.ceil(metrics.fontBoundingBoxAscent);
@@ -104,7 +104,7 @@ export class GlyphAtlas {
     if (fonts && !fonts.check(css, text)) {
       fonts.load(css, text).then((faces) => { if (faces.length > 0) this.onFace(); }, (error: unknown) => console.warn(`WebGL2 text layer: a font for ${JSON.stringify(text)} did not load; the browser's fallback draws it`, error));
     }
-    this.ctx.font = css;
+    this.setFont(css);
     const natural = this.ctx.measureText(text).width;
     naturals.set(text, natural);
     return natural;
@@ -144,7 +144,8 @@ export class GlyphAtlas {
     this.scratch.width = w;
     this.scratch.height = h;
     ctx.clearRect(0, 0, w, h);
-    ctx.font = this.css(font, bold, italic);
+    // after the resize, which resets the context's state
+    this.setFont(this.css(font, bold, italic));
     ctx.textBaseline = "alphabetic";
     ctx.fillStyle = "#ffffff";
     // drawn at its fitted size by the canvas, from the outline: a scaled bitmap would be blocky or blurred
@@ -161,5 +162,17 @@ export class GlyphAtlas {
 
   private css(font: AtlasFont, bold: boolean, italic: boolean): string {
     return `${italic ? "italic " : ""}${bold ? "bold " : ""}${font.size}px ${font.family}`;
+  }
+
+  /**
+   * the canvas's font, drawn as the DOM rows draw it: the page's text is `-webkit-font-smoothing: antialiased` (the body
+   * rule in styles.css), which a canvas of no element cannot inherit. Chrome for macOS draws canvas text as the default
+   * smoothing does, its stems thickened by an amount that depends on the ink's colour (dark ink on a light background
+   * heaviest), unless the text is drawn with geometric precision, which draws exactly the antialiased coverage, the same
+   * for every colour (xtermjs/xterm.js#3993 is the same difference)
+   */
+  private setFont(css: string): void {
+    this.ctx.font = css;
+    this.ctx.textRendering = "geometricPrecision";
   }
 }
